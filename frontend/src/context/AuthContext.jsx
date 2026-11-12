@@ -1,144 +1,134 @@
 import React, { createContext, useState, useEffect, useContext, useCallback } from "react";
-
-export const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+import {
+  API_BASE,
+  apiClient,
+  refreshAccessToken,
+  setAccessToken,
+  setAuthHandlers,
+} from "../services/api";
 
 const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(localStorage.getItem("token") || null);
+  const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
   const clearLocalSession = useCallback(() => {
-    localStorage.removeItem("token");
+    try {
+      localStorage.removeItem("token");
+    } catch {
+      // Ignore storage access errors
+    }
+    setAccessToken(null);
     setToken(null);
     setUser(null);
     setError(null);
   }, []);
 
-  const refreshAccessToken = useCallback(async () => {
+  useEffect(() => {
+    setAuthHandlers({
+      onTokenChange: (nextToken) => setToken(nextToken),
+      onUnauthorized: clearLocalSession,
+    });
+    return () => {
+      setAuthHandlers({});
+    };
+  }, [clearLocalSession]);
+
+  const loadCurrentUser = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE}/api/auth/refresh`, {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "X-Requested-With": "XMLHttpRequest",
-        },
-      });
-      if (!response.ok) {
-        return null;
+      const response = await apiClient.get("/api/auth/me");
+      if (response.ok) {
+        const userData = await response.json();
+        setUser(userData);
+        return true;
       }
-      const data = await response.json();
-      if (data.access_token) {
-        localStorage.setItem("token", data.access_token);
-        setToken(data.access_token);
-        return data.access_token;
-      }
-      return null;
+      clearLocalSession();
+      return false;
     } catch {
-      return null;
+      return false;
     }
-  }, []);
+  }, [clearLocalSession]);
 
   useEffect(() => {
-    const fetchUser = async () => {
-      let activeToken = token;
-      if (!activeToken) {
-        activeToken = await refreshAccessToken();
-        if (!activeToken) {
-          setLoading(false);
-          return;
-        }
+    let active = true;
+    const bootstrapSession = async () => {
+      // Clear any legacy token left in localStorage from older releases
+      try {
+        localStorage.removeItem("token");
+      } catch {
+        // Ignore
       }
 
-      try {
-        let response = await fetch(`${API_BASE}/api/auth/me`, {
-          headers: {
-            Authorization: `Bearer ${activeToken}`,
-          },
-        });
+      const restoredToken = await refreshAccessToken();
+      if (!active) return;
 
-        if (response.status === 401) {
-          const refreshed = await refreshAccessToken();
-          if (refreshed) {
-            response = await fetch(`${API_BASE}/api/auth/me`, {
-              headers: {
-                Authorization: `Bearer ${refreshed}`,
-              },
-            });
-          }
-        }
+      if (!restoredToken) {
+        setLoading(false);
+        return;
+      }
 
-        if (response.ok) {
-          const userData = await response.json();
-          setUser(userData);
-        } else {
-          clearLocalSession();
-        }
-      } catch (err) {
-        console.error("Failed to load user:", err);
-      } finally {
+      await loadCurrentUser();
+      if (active) {
         setLoading(false);
       }
     };
 
-    fetchUser();
-  }, [token, refreshAccessToken, clearLocalSession]);
+    bootstrapSession();
+    return () => {
+      active = false;
+    };
+  }, [loadCurrentUser]);
 
   const login = async (email, password) => {
     setError(null);
-    try {
-      const response = await fetch(`${API_BASE}/api/auth/login`, {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ email, password }),
-      });
+    const response = await fetch(`${API_BASE}/api/auth/login`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ email, password }),
+    });
 
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error(data.detail || "Login failed");
-      }
-
-      const data = await response.json();
-      localStorage.setItem("token", data.access_token);
-      setToken(data.access_token);
-      return true;
-    } catch (err) {
-      setError(err.message);
-      throw err;
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      const msg = data.detail || "Login failed";
+      setError(msg);
+      throw new Error(msg);
     }
+
+    const data = await response.json();
+    setAccessToken(data.access_token);
+    await loadCurrentUser();
+    return true;
   };
 
   const signup = async (email, password) => {
     setError(null);
-    try {
-      const response = await fetch(`${API_BASE}/api/auth/signup`, {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ email, password }),
-      });
+    const response = await fetch(`${API_BASE}/api/auth/signup`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ email, password }),
+    });
 
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        const detail = Array.isArray(data.detail)
-          ? data.detail.map((d) => d.msg).join(" ")
-          : data.detail;
-        throw new Error(detail || "Signup failed");
-      }
-
-      await login(email, password);
-      return true;
-    } catch (err) {
-      setError(err.message);
-      throw err;
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      const detail = Array.isArray(data.detail)
+        ? data.detail.map((d) => d.msg).join(" ")
+        : data.detail;
+      const msg = detail || "Signup failed";
+      setError(msg);
+      throw new Error(msg);
     }
+
+    await login(email, password);
+    return true;
   };
 
   const logout = async () => {
@@ -151,7 +141,7 @@ export const AuthProvider = ({ children }) => {
         },
       });
     } catch {
-      // Ignore network errors on logout and still clear local state
+      // Ignore network errors on logout and still clear memory state
     } finally {
       clearLocalSession();
     }
@@ -159,7 +149,17 @@ export const AuthProvider = ({ children }) => {
 
   return (
     <AuthContext.Provider
-      value={{ user, token, loading, error, login, signup, logout, setError, refreshAccessToken }}
+      value={{
+        user,
+        token,
+        loading,
+        error,
+        login,
+        signup,
+        logout,
+        setError,
+        refreshAccessToken,
+      }}
     >
       {children}
     </AuthContext.Provider>
