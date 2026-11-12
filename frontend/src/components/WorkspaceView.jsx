@@ -437,6 +437,7 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
   const [isUploading, setIsUploading] = useState(false);
   const [isChatSending, setIsChatSending] = useState(false);
   const [importLoading, setImportLoading] = useState(false);
+  const [retryingDocId, setRetryingDocId] = useState(null);
 
   const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -475,8 +476,7 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
     }
   };
 
-  // Fetch documents and chat history for the active workspace
-  const fetchWorkspaceData = async (workspaceId) => {
+  const fetchWorkspaceDocuments = async (workspaceId) => {
     if (!token || !workspaceId) return;
     try {
       const docRes = await fetch(`${API_BASE}/api/chat/${workspaceId}/documents`, {
@@ -486,6 +486,16 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
         const docData = await docRes.json();
         setDocuments(docData);
       }
+    } catch (err) {
+      console.error("Error polling workspace documents", err);
+    }
+  };
+
+  // Fetch documents and chat history for the active workspace
+  const fetchWorkspaceData = async (workspaceId) => {
+    if (!token || !workspaceId) return;
+    try {
+      await fetchWorkspaceDocuments(workspaceId);
 
       const historyRes = await fetch(`${API_BASE}/api/chat/${workspaceId}/history`, {
         headers: { Authorization: `Bearer ${token}` }
@@ -514,6 +524,18 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
       setMessages([]);
     }
   }, [activeWorkspace]);
+
+  // Poll GET /documents while any source is still processing asynchronously
+  useEffect(() => {
+    if (!activeWorkspace || !token) return;
+    const hasProcessing = documents.some(doc => doc.status === "processing");
+    if (!hasProcessing) return;
+
+    const timer = setInterval(() => {
+      fetchWorkspaceDocuments(activeWorkspace.id);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [activeWorkspace, documents, token]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -585,8 +607,7 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
       });
       if (res.ok) {
         const doc = await res.json();
-        setDocuments(prev => [...prev, doc]);
-        setTimeout(() => fetchWorkspaceData(activeWorkspace.id), 1500);
+        setDocuments(prev => [...prev.filter(d => d.id !== doc.id), doc]);
       } else {
         const data = await res.json();
         alert(data.detail || "Failed to process PDF.");
@@ -619,7 +640,8 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
 
       if (res.ok) {
         const addedDocs = await res.json();
-        setDocuments(prev => [...prev, ...addedDocs]);
+        const addedIds = new Set(addedDocs.map(d => d.id));
+        setDocuments(prev => [...prev.filter(d => !addedIds.has(d.id)), ...addedDocs]);
         setImportUrl("");
         setIsImportOpen(false);
       } else {
@@ -647,6 +669,30 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
       }
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  // Retry Failed Document Ingestion
+  const handleRetryDoc = async (docId) => {
+    if (!activeWorkspace || retryingDocId === docId) return;
+    setRetryingDocId(docId);
+    try {
+      const res = await fetch(`${API_BASE}/api/chat/${activeWorkspace.id}/documents/${docId}/retry`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        setDocuments(prev => prev.map(d => (d.id === updated.id ? updated : d)));
+      } else {
+        const errData = await res.json();
+        alert(errData.detail || "Could not retry ingestion for this document.");
+      }
+    } catch (err) {
+      console.error(err);
+      alert("Failed to retry document ingestion.");
+    } finally {
+      setRetryingDocId(null);
     }
   };
 
@@ -1195,18 +1241,39 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
                           {doc.name}
                         </span>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
                         <span className={`status-badge status-${doc.status}`}>
-                          <span className="status-dot-pulse" style={{ width: 5, height: 5 }} />
+                          {doc.status === "processing" ? (
+                            <RefreshCw size={10} className="animate-spin" />
+                          ) : (
+                            <span className="status-dot-pulse" style={{ width: 5, height: 5 }} />
+                          )}
                           {doc.status}
                         </span>
                         <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
                           {doc.source_type}
                         </span>
+                        {doc.status === "failed" && doc.error_code && (
+                          <span style={{ fontSize: "0.7rem", color: "#f87171", fontFamily: "var(--font-mono)" }}>
+                            ({doc.error_code})
+                          </span>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1">
+                      {doc.status === "failed" && (
+                        <button
+                          className="btn btn-secondary flex items-center gap-1"
+                          style={{ padding: "3px 8px", fontSize: "0.72rem" }}
+                          onClick={() => handleRetryDoc(doc.id)}
+                          disabled={retryingDocId === doc.id}
+                          title="Retry ingestion"
+                        >
+                          <RefreshCw size={11} className={retryingDocId === doc.id ? "animate-spin" : ""} />
+                          <span>Retry</span>
+                        </button>
+                      )}
                       <button 
                         className="icon-btn" 
                         style={{ padding: "4px" }} 
