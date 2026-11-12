@@ -85,15 +85,24 @@ class Settings(BaseSettings):
     HTTP_READ_TIMEOUT_SECONDS: int = Field(default=20, ge=1, le=120)
     GITHUB_TOKEN: SecretStr | None = None
 
-    # LLM Options (server-side only)
+    # LLM & RAG Options (server-side only)
     LLM_PROVIDER: Literal["local", "ollama", "gemini", "openai"] = "local"
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.1"
+    OLLAMA_TIMEOUT_SECONDS: int = Field(default=120, ge=5, le=600)
+    LLM_TIMEOUT_SECONDS: int = Field(default=60, ge=5, le=300)
     ALLOWED_OLLAMA_HOSTS: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["localhost", "127.0.0.1", "ollama"]
     )
     GEMINI_API_KEY: SecretStr | None = None
+    GEMINI_MODEL: str = "gemini-2.0-flash"
     OPENAI_API_KEY: SecretStr | None = None
+    OPENAI_MODEL: str = "gpt-4o-mini"
+    MAX_CONTEXT_CHARS: int = Field(default=12000, ge=1000, le=100000)
+    RAG_TOP_K: int = Field(default=5, ge=1, le=20)
+    CHAT_HISTORY_TURNS: int = Field(default=6, ge=0, le=20)
+    ENABLE_RERANKER: bool = False
+    RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
     @field_validator("SECRET_KEY")
     @classmethod
@@ -159,10 +168,16 @@ class Settings(BaseSettings):
         return self
 
     def get_allowed_models(self) -> dict[str, list[str]]:
-        """Return server-allowlisted models per provider, including configured Ollama model."""
+        """Return server-allowlisted models per provider, including configured defaults."""
         models = {k: list(v) for k, v in ALLOWED_LLM_MODELS.items()}
-        if self.OLLAMA_MODEL and self.OLLAMA_MODEL not in models["ollama"]:
-            models["ollama"].insert(0, self.OLLAMA_MODEL)
+        for provider_name, configured_model in (
+            ("ollama", self.OLLAMA_MODEL),
+            ("gemini", self.GEMINI_MODEL),
+            ("openai", self.OPENAI_MODEL),
+        ):
+            cleaned = (configured_model or "").strip()
+            if cleaned and cleaned not in models[provider_name]:
+                models[provider_name].insert(0, cleaned)
         return models
 
 
