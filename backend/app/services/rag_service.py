@@ -616,6 +616,28 @@ def delete_workspace_vectors(workspace_id: int, user_id: int) -> None:
     )
 
 
+def delete_user_vectors(user_id: int) -> None:
+    """Delete all vectors belonging to a user across every workspace."""
+    ensure_collection_exists()
+    client = get_qdrant_client()
+    user_filter = qmodels.Filter(
+        must=[
+            qmodels.FieldCondition(
+                key="user_id",
+                match=qmodels.MatchValue(value=user_id),
+            ),
+        ]
+    )
+    _run_with_retry(
+        "delete_user_vectors",
+        lambda: client.delete(
+            collection_name=settings.QDRANT_COLLECTION,
+            points_selector=qmodels.FilterSelector(filter=user_filter),
+            wait=True,
+        ),
+    )
+
+
 def cleanup_stuck_processing_documents(
     db: Session,
     max_age_minutes: int | None = None,

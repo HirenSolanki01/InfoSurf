@@ -30,6 +30,7 @@ from app.security import (
     verify_dummy_password,
     verify_password,
 )
+from app.services.rag_service import VectorStoreUnavailable, delete_user_vectors
 
 logger = logging.getLogger(__name__)
 
@@ -402,3 +403,27 @@ def change_password(
 def get_me(current_user: User = Depends(get_current_user)) -> User:
     """Return the authenticated user's profile."""
     return current_user
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+def delete_me(
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    """Permanently delete the user account, SQL data, sessions, and all vector embeddings."""
+    try:
+        delete_user_vectors(user_id=current_user.id)
+    except VectorStoreUnavailable as exc:
+        logger.warning(
+            "Account deletion aborted because vector store is unavailable user_id=%s",
+            current_user.id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Vector store is temporarily unavailable. Please try again later.",
+        ) from exc
+
+    db.delete(current_user)
+    db.commit()
+    _clear_refresh_cookie(response)

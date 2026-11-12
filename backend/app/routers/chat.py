@@ -73,12 +73,21 @@ def verify_workspace_owner(workspace_id: int, user_id: int, db: Session) -> Work
 @router.get("/{workspace_id}/documents", response_model=list[DocumentResponse])
 def get_workspace_documents(
     workspace_id: int,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=100),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[Document]:
-    """List documents in a workspace owned by the current user."""
+    """List paginated documents in a workspace owned by the current user."""
     verify_workspace_owner(workspace_id, current_user.id, db)
-    return db.query(Document).filter(Document.workspace_id == workspace_id).all()
+    return (
+        db.query(Document)
+        .filter(Document.workspace_id == workspace_id)
+        .order_by(Document.id.asc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
 
 
 @router.get("/{workspace_id}/documents/{doc_id}/content", response_model=DocumentContentResponse)
@@ -522,14 +531,18 @@ def chat_query_stream(
 @router.get("/{workspace_id}/history", response_model=list[ChatMessageResponse])
 def get_chat_history(
     workspace_id: int,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=100),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ChatMessage]:
-    """Return chronological chat history for a workspace owned by the current user."""
+    """Return paginated chronological chat history for a workspace owned by the current user."""
     verify_workspace_owner(workspace_id, current_user.id, db)
     return (
         db.query(ChatMessage)
         .filter(ChatMessage.workspace_id == workspace_id)
-        .order_by(ChatMessage.created_at.asc())
+        .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
