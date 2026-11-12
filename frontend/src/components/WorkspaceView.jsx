@@ -140,12 +140,41 @@ const ImportLinkModal = ({ isOpen, onClose, onImport, importType, setImportType,
 };
 
 // Document Inspector Modal
-const DocumentInspectorModal = ({ doc, isOpen, onClose }) => {
+const DocumentInspectorModal = ({ doc, workspaceId, token, isOpen, onClose }) => {
   const [copied, setCopied] = useState(false);
+  const [text, setText] = useState("");
+  const [totalChars, setTotalChars] = useState(0);
+  const [truncated, setTruncated] = useState(false);
+  const [loadingContent, setLoadingContent] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || !doc || !workspaceId || !token) return;
+    let cancelled = false;
+    setLoadingContent(true);
+    setText("");
+    fetch(`${API_BASE}/api/chat/${workspaceId}/documents/${doc.id}/content?offset=0&limit=5000`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setText(data.content || "");
+          setTotalChars(data.total_chars || 0);
+          setTruncated(Boolean(data.truncated));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingContent(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, doc, workspaceId, token]);
+
   if (!isOpen || !doc) return null;
 
-  const text = doc.content_text || "";
-  const charCount = text.length;
+  const charCount = totalChars || text.length;
   const wordCount = text.trim() ? text.trim().split(/\s+/).length : 0;
 
   const handleCopy = () => {
@@ -199,12 +228,16 @@ const DocumentInspectorModal = ({ doc, isOpen, onClose }) => {
                 Extracted Text Preview
               </span>
               <span style={{ fontSize: "0.72rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
-                {text.length > 5000 ? "Showing first 5,000 characters" : "Full document text"}
+                {truncated ? "Showing first 5,000 characters" : "Full document text"}
               </span>
             </div>
             
             <div style={{ background: "#07080B", border: "1px solid var(--border-subtle)", borderRadius: "var(--radius-sm)", padding: "14px", fontSize: "0.85rem", lineHeight: "1.6", color: "var(--text-secondary)", whiteSpace: "pre-wrap", maxHeight: "400px", overflowY: "auto", fontFamily: doc.source_type === "github" ? "var(--font-mono)" : "var(--font-sans)" }}>
-              {text ? (text.length > 5000 ? text.slice(0, 5000) + "\n\n[... truncated preview for display ...]" : text) : "No text content was parsed from this source."}
+              {loadingContent
+                ? "Loading document text..."
+                : text
+                ? (truncated ? text + "\n\n[... truncated preview for display ...]" : text)
+                : "No text content was parsed from this source."}
             </div>
           </div>
         </div>
@@ -644,7 +677,8 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
         },
         body: JSON.stringify({
           message: userMessageText,
-          model_settings: activeSettings
+          provider: activeSettings.provider,
+          model: activeSettings.model
         })
       });
 
@@ -1225,6 +1259,8 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
 
       <DocumentInspectorModal
         doc={inspectingDoc}
+        workspaceId={activeWorkspace?.id}
+        token={token}
         isOpen={!!inspectingDoc}
         onClose={() => setInspectingDoc(null)}
       />

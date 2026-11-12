@@ -1,29 +1,72 @@
 import React, { useState, useEffect } from "react";
-import { X, Settings, ShieldAlert, Cpu } from "lucide-react";
+import { X, ShieldAlert, Cpu } from "lucide-react";
+import { API_BASE, useAuth } from "../context/AuthContext";
+
+const FALLBACK_PROVIDERS = {
+  local: ["local"],
+  ollama: ["llama3.1", "llama3.2", "mistral", "qwen2.5"],
+  gemini: ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-2.5-flash"],
+  openai: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+};
 
 export const getSavedSettings = () => {
   const defaults = {
     provider: "local",
-    ollamaUrl: "http://localhost:11434",
-    model: "llama3.1",
-    apiKey: "",
+    model: "local",
   };
   try {
     const saved = localStorage.getItem("infosurf_settings");
-    return saved ? { ...defaults, ...JSON.parse(saved) } : defaults;
+    if (!saved) return defaults;
+    const parsed = JSON.parse(saved);
+    // Strip legacy client-stored secrets/URLs if present from earlier versions.
+    const sanitized = {
+      provider: parsed.provider || defaults.provider,
+      model: parsed.model || defaults.model,
+    };
+    if ("apiKey" in parsed || "ollamaUrl" in parsed) {
+      localStorage.setItem("infosurf_settings", JSON.stringify(sanitized));
+    }
+    return sanitized;
   } catch {
     return defaults;
   }
 };
 
 const SettingsModal = ({ isOpen, onClose }) => {
-  const [settings, setSettings] = useState(getSavedSettings());
+  const { token } = useAuth();
+  const [settings, setSettings] = useState(getSavedSettings);
+  const [providerCatalog, setProviderCatalog] = useState(FALLBACK_PROVIDERS);
   const [saveStatus, setSaveStatus] = useState("");
+
+  useEffect(() => {
+    if (!isOpen || !token) return;
+    let cancelled = false;
+    fetch(`${API_BASE}/api/settings/providers`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.providers) {
+          setProviderCatalog(data.providers);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, token]);
 
   if (!isOpen) return null;
 
+  const availableModels = providerCatalog[settings.provider] || ["local"];
+
   const handleSave = () => {
-    localStorage.setItem("infosurf_settings", JSON.stringify(settings));
+    const cleanSettings = {
+      provider: settings.provider,
+      model: availableModels.includes(settings.model) ? settings.model : availableModels[0],
+    };
+    localStorage.setItem("infosurf_settings", JSON.stringify(cleanSettings));
+    setSettings(cleanSettings);
     setSaveStatus("Settings saved successfully!");
     setTimeout(() => {
       setSaveStatus("");
@@ -37,9 +80,9 @@ const SettingsModal = ({ isOpen, onClose }) => {
         <div className="modal-header">
           <div className="flex items-center gap-2">
             <Cpu className="text-cyan-400" size={20} />
-            <h2>AI Model & Settings</h2>
+            <h2>AI Model &amp; Settings</h2>
           </div>
-          <button className="close-btn" onClick={onClose}>
+          <button className="close-btn" onClick={onClose} aria-label="Close settings">
             <X size={18} />
           </button>
         </div>
@@ -52,79 +95,44 @@ const SettingsModal = ({ isOpen, onClose }) => {
               value={settings.provider}
               onChange={(e) => {
                 const prov = e.target.value;
-                let defaultModel = "llama3.1";
-                if (prov === "gemini") defaultModel = "gemini-1.5-flash";
-                if (prov === "openai") defaultModel = "gpt-4o-mini";
-                if (prov === "local") defaultModel = "local";
-                setSettings({ ...settings, provider: prov, model: defaultModel });
+                const models = providerCatalog[prov] || ["local"];
+                setSettings({ provider: prov, model: models[0] });
               }}
             >
-              <option value="local">Local Smart Matcher (Offline Fallback)</option>
-              <option value="ollama">Ollama (Llama 3.1 Local)</option>
-              <option value="gemini">Google Gemini API</option>
-              <option value="openai">OpenAI API</option>
+              <option value="local">Local Smart Matcher (Offline Mode)</option>
+              <option value="ollama">Ollama (Server Configured)</option>
+              <option value="gemini">Google Gemini (Server Configured)</option>
+              <option value="openai">OpenAI (Server Configured)</option>
             </select>
           </div>
 
-          {settings.provider === "local" && (
+          {settings.provider === "local" ? (
             <div className="info-box-success flex gap-2">
               <ShieldAlert size={18} className="text-cyan-400 shrink-0" />
               <p>
-                <strong>Offline local mode active.</strong> No internet connection or external servers are required. Synthesizes answers using a keyword-relevance matching algorithm over indexed files.
+                <strong>Offline local mode active.</strong> No internet connection or external
+                servers are required. Synthesizes answers using keyword-relevance matching over
+                indexed files.
               </p>
             </div>
-          )}
-
-          {settings.provider === "ollama" && (
-            <>
-              <div className="form-group">
-                <label htmlFor="ollamaUrl">Ollama Server URL</label>
-                <input
-                  id="ollamaUrl"
-                  type="text"
-                  placeholder="e.g., http://localhost:11434"
-                  value={settings.ollamaUrl}
-                  onChange={(e) => setSettings({ ...settings, ollamaUrl: e.target.value })}
-                />
-              </div>
-              <div className="form-group">
-                <label htmlFor="ollamaModel">Ollama Model</label>
-                <input
-                  id="ollamaModel"
-                  type="text"
-                  placeholder="e.g., llama3.1"
-                  value={settings.model}
-                  onChange={(e) => setSettings({ ...settings, model: e.target.value })}
-                />
-              </div>
-            </>
-          )}
-
-          {(settings.provider === "gemini" || settings.provider === "openai") && (
-            <>
-              <div className="form-group">
-                <label htmlFor="apiKey">
-                  {settings.provider === "gemini" ? "Gemini" : "OpenAI"} API Key
-                </label>
-                <input
-                  id="apiKey"
-                  type="password"
-                  placeholder="Enter your private API Key"
-                  value={settings.apiKey}
-                  onChange={(e) => setSettings({ ...settings, apiKey: e.target.value })}
-                />
-              </div>
-              <div className="form-group">
-                <label htmlFor="apiModel">Model Name</label>
-                <input
-                  id="apiModel"
-                  type="text"
-                  placeholder={settings.provider === "gemini" ? "gemini-1.5-flash" : "gpt-4o-mini"}
-                  value={settings.model}
-                  onChange={(e) => setSettings({ ...settings, model: e.target.value })}
-                />
-              </div>
-            </>
+          ) : (
+            <div className="form-group">
+              <label htmlFor="modelSelect">Allowed Model</label>
+              <select
+                id="modelSelect"
+                value={availableModels.includes(settings.model) ? settings.model : availableModels[0]}
+                onChange={(e) => setSettings({ ...settings, model: e.target.value })}
+              >
+                {availableModels.map((modelName) => (
+                  <option key={modelName} value={modelName}>
+                    {modelName}
+                  </option>
+                ))}
+              </select>
+              <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "6px" }}>
+                Provider credentials and endpoints are managed securely on the server.
+              </p>
+            </div>
           )}
         </div>
 

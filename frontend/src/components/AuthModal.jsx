@@ -107,8 +107,10 @@ const AuthModal = ({ isOpen, onClose, initialTab = "login", onSuccess }) => {
                 id="auth-modal-password"
                 type="password"
                 required
+                minLength={isLoginTab ? 1 : 10}
+                maxLength={128}
                 style={{ flex: 1, background: "transparent", border: "none", padding: "12px 0", outline: "none", color: "#fff" }}
-                placeholder="••••••••"
+                placeholder={isLoginTab ? "••••••••" : "Minimum 10 characters"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
