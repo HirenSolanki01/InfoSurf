@@ -89,7 +89,9 @@ class Document(Base):
     source_type: Mapped[str] = mapped_column(String, nullable=False)  # pdf, website, github, youtube
     source_url: Mapped[str | None] = mapped_column(String, nullable=True)
     content_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String, default="processing", nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     workspace_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
     )

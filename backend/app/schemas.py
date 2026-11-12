@@ -192,6 +192,7 @@ class DocumentResponse(BaseModel):
     source_type: str
     source_url: str | None = None
     status: str
+    error_code: str | None = None
     workspace_id: int
     created_at: datetime
 

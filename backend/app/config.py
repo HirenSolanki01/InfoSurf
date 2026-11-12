@@ -65,9 +65,10 @@ class Settings(BaseSettings):
     QDRANT_API_KEY: SecretStr | None = None
     QDRANT_COLLECTION: str = "infosurf_chunks"
     QDRANT_PATH: str = DEFAULT_QDRANT_PATH
-    # Kept temporarily until Phase 2 rewrites rag_service.py to Qdrant Cloud
-    QDRANT_HOST: str | None = None
-    QDRANT_PORT: int = 6333
+    QDRANT_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=300)
+    QDRANT_SCORE_THRESHOLD: float = Field(default=0.30, ge=0.0, le=1.0)
+    EMBEDDING_MODEL: str = "all-MiniLM-L6-v2"
+    PROCESSING_TIMEOUT_MINUTES: int = Field(default=15, ge=1, le=1440)
 
     # Ingestion & Resource Limits
     MAX_UPLOAD_MB: int = 15
