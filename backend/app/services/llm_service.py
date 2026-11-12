@@ -1,11 +1,26 @@
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def get_validated_ollama_base_url() -> str:
+    """Return server-configured OLLAMA_BASE_URL after enforcing host allowlist in production."""
+    raw = settings.OLLAMA_BASE_URL.strip().rstrip("/")
+    parsed = urlsplit(raw)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or not host:
+        raise ValueError("Invalid OLLAMA_BASE_URL configuration.")
+    if settings.ENVIRONMENT == "production":
+        allowed = {h.lower() for h in settings.ALLOWED_OLLAMA_HOSTS}
+        if "*" in allowed or host not in allowed:
+            raise ValueError("Configured OLLAMA_BASE_URL host is not allowlisted for production.")
+    return raw
 
 def clean_query_keywords(query: str) -> list[str]:
     # Extract keywords for local smart search
@@ -211,7 +226,7 @@ def generate_answer(
 
     try:
         if selected_provider == "ollama":
-            url = f"{settings.OLLAMA_BASE_URL.rstrip('/')}/api/chat"
+            url = f"{get_validated_ollama_base_url()}/api/chat"
             payload = {
                 "model": selected_model,
                 "messages": [{"role": "user", "content": prompt}],
