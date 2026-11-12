@@ -23,7 +23,7 @@ os.environ["FRONTEND_ORIGINS"] = "http://localhost:5173"
 os.environ["ALLOWED_HOSTS"] = "localhost,127.0.0.1,testserver"
 
 from app.config import settings  # noqa: E402
-from app.database import Base, get_db  # noqa: E402
+from app.database import Base, attach_sqlite_foreign_keys_pragma, get_db  # noqa: E402
 from app.limiter import limiter  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services import rag_service  # noqa: E402
@@ -36,6 +36,7 @@ test_engine = create_engine(
     connect_args={"check_same_thread": False},
     poolclass=StaticPool,
 )
+attach_sqlite_foreign_keys_pragma(test_engine)
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 
