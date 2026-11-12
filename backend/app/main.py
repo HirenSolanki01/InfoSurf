@@ -1,11 +1,12 @@
 """FastAPI application entrypoint with HTTP, rate-limit, and logging hardening."""
 
+import asyncio
 import contextvars
 import logging
 import re
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -184,12 +185,51 @@ class RequestIDMiddleware:
             request_id_ctx.reset(token)
 
 
+async def _periodic_stale_cleanup_loop(interval_seconds: int = 900) -> None:
+    """Periodically mark stale processing documents as failed."""
+    while True:
+        await asyncio.sleep(interval_seconds)
+        db = SessionLocal()
+        try:
+            rag_service.cleanup_stuck_processing_documents(db)
+        except Exception:
+            logger.exception("Periodic stale-document cleanup failed")
+        finally:
+            db.close()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize logging and database tables at application startup."""
+    """Initialize logging, DB tables, embedding model, Qdrant collection, and cleanup."""
     _configure_logging()
     Base.metadata.create_all(bind=engine)
-    yield
+
+    rag_service.warmup_embedding_model()
+    try:
+        rag_service.ensure_collection_exists()
+    except rag_service.VectorDimensionMismatchError:
+        raise
+    except rag_service.VectorStoreUnavailable:
+        logger.warning(
+            "Qdrant vector store is unavailable at startup; readiness will report 503 until connected."
+        )
+
+    db = SessionLocal()
+    try:
+        rag_service.cleanup_stuck_processing_documents(db)
+    except Exception:
+        logger.exception("Startup stale-document cleanup failed")
+    finally:
+        db.close()
+
+    cleanup_task = asyncio.create_task(_periodic_stale_cleanup_loop())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
+        rag_service.reset_qdrant_client()
 
 
 def create_app() -> FastAPI:
@@ -261,7 +301,7 @@ def create_app() -> FastAPI:
             db.close()
 
         try:
-            rag_service.qdrant_client.get_collections()
+            rag_service.check_qdrant_ready()
             qdrant_ok = True
         except Exception:
             logger.exception("Readiness Qdrant check failed")

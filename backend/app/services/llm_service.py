@@ -13,14 +13,14 @@ def clean_query_keywords(query: str) -> list[str]:
         'the', 'a', 'an', 'and', 'or', 'but', 'is', 'are', 'was', 'were', 
         'be', 'been', 'being', 'in', 'on', 'at', 'to', 'for', 'with', 'by', 
         'about', 'against', 'between', 'into', 'through', 'during', 'before', 
-        'after', 'above', 'below', 'from', 'up', 'down', 'in', 'out', 'off', 
+        'after', 'above', 'below', 'from', 'up', 'down', 'out', 'off', 
         'over', 'under', 'again', 'further', 'then', 'once', 'here', 'there', 
         'when', 'where', 'why', 'how', 'all', 'any', 'both', 'each', 'few', 
         'more', 'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 
         'own', 'same', 'so', 'than', 'too', 'very', 's', 't', 'can', 'will', 
         'just', 'don', 'should', 'now', 'what', 'who', 'which', 'this', 'that'
     }
-    words = re_words = [w.lower().strip("?,.!:;\"'") for w in query.split()]
+    words = [w.lower().strip("?,.!:;\"'") for w in query.split()]
     return [w for w in words if w and w not in stop_words]
 
 def run_local_mock_llm(query: str, context_chunks: list[dict[str, Any]]) -> str:
@@ -104,7 +104,7 @@ def run_local_mock_llm(query: str, context_chunks: list[dict[str, Any]]) -> str:
             grouped[doc_num].append(item["text"])
             
         for doc_num, s_list in grouped.items():
-            doc_meta = [c for c in citations_list if c["num"] == doc_num][0]
+            doc_meta = next(c for c in citations_list if c["num"] == doc_num)
             joined_sentences = ". ".join(s_list) + "."
             response_parts.append(f"- From **{doc_meta['name']}** ({doc_meta['type']}): \"{joined_sentences}\" [{doc_num}]")
             
@@ -151,6 +151,7 @@ def generate_answer(
     context_chunks: list[dict[str, Any]],
     provider: str | None = None,
     model: str | None = None,
+    has_documents: bool = False,
 ) -> dict[str, Any]:
     """
     Orchestrates response generation using the selected server-allowlisted provider.
@@ -176,10 +177,14 @@ def generate_answer(
             })
             citation_counter += 1
 
-    # If no contexts, standard empty return
+    # If no contexts meet the relevance threshold, return a clear source-grounded response
     if not context_chunks:
+        if has_documents:
+            empty_msg = "I could not find relevant information in your sources for that question."
+        else:
+            empty_msg = "I cannot find any documents in this workspace to answer your query. Please upload files or add links first."
         return {
-            "content": "I cannot find any documents in this workspace to answer your query. Please upload files or add links first.",
+            "content": empty_msg,
             "citations": [],
         }
 

@@ -35,7 +35,9 @@ from app.services.document_parser import (
 )
 from app.services.llm_service import generate_answer, resolve_provider_and_model
 from app.services.rag_service import (
+    VectorStoreUnavailable,
     add_document_chunks,
+    compute_content_hash,
     delete_document_vectors,
     search_workspace,
 )
@@ -131,9 +133,109 @@ def delete_workspace_document(
             detail="Document not found.",
         )
 
-    delete_document_vectors(workspace_id, doc_id)
+    try:
+        delete_document_vectors(workspace_id, doc_id, user_id=current_user.id)
+    except VectorStoreUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Vector store is temporarily unavailable. Please try again later.",
+        ) from exc
+
     db.delete(document)
     db.commit()
+
+
+def _fail_document_and_cleanup(
+    db: Session,
+    db_doc: Document,
+    workspace_id: int,
+    user_id: int,
+    error_code: str,
+) -> None:
+    """Mark document failed with a safe error code and remove any partial vectors."""
+    db_doc.status = "failed"
+    db_doc.error_code = error_code
+    db.commit()
+    try:
+        delete_document_vectors(workspace_id, db_doc.id, user_id=user_id)
+    except Exception:
+        logger.warning(
+            "Best-effort partial vector cleanup failed for doc_id=%s",
+            db_doc.id,
+            exc_info=True,
+        )
+
+
+def _ingest_text_document(
+    db: Session,
+    workspace_id: int,
+    user_id: int,
+    name: str,
+    source_type: str,
+    text_content: str,
+    source_url: str | None = None,
+) -> Document:
+    """Persist and index extracted source text while maintaining SQL/Qdrant consistency."""
+    content_hash = compute_content_hash(text_content)
+    existing_doc = (
+        db.query(Document)
+        .filter(
+            Document.workspace_id == workspace_id,
+            Document.content_hash == content_hash,
+            Document.status == "active",
+        )
+        .first()
+    )
+    if existing_doc is not None:
+        logger.info(
+            "Skipping re-embedding for unchanged source content in workspace_id=%s (doc_id=%s)",
+            workspace_id,
+            existing_doc.id,
+        )
+        return existing_doc
+
+    db_doc = Document(
+        name=name,
+        source_type=source_type,
+        source_url=source_url,
+        content_text=text_content,
+        content_hash=content_hash,
+        status="processing",
+        workspace_id=workspace_id,
+    )
+    db.add(db_doc)
+    db.commit()
+    db.refresh(db_doc)
+
+    try:
+        num_chunks = add_document_chunks(
+            workspace_id=workspace_id,
+            doc_id=db_doc.id,
+            doc_name=name,
+            content=text_content,
+            source_type=source_type,
+            user_id=user_id,
+            source_url=source_url,
+        )
+        if num_chunks <= 0:
+            _fail_document_and_cleanup(db, db_doc, workspace_id, user_id, "EMPTY_CONTENT")
+            db.refresh(db_doc)
+            return db_doc
+
+        db_doc.status = "active"
+        db_doc.error_code = None
+        db.commit()
+        db.refresh(db_doc)
+        return db_doc
+    except VectorStoreUnavailable:
+        _fail_document_and_cleanup(db, db_doc, workspace_id, user_id, "VECTOR_STORE_UNAVAILABLE")
+        raise
+    except ValueError:
+        _fail_document_and_cleanup(db, db_doc, workspace_id, user_id, "INVALID_DOCUMENT")
+        raise
+    except Exception:
+        _fail_document_and_cleanup(db, db_doc, workspace_id, user_id, "INGESTION_FAILED")
+        raise
 
 
 @router.post("/{workspace_id}/upload", response_model=DocumentResponse)
@@ -169,7 +271,30 @@ async def upload_document(
 
     try:
         text_content = parse_pdf(contents)
+        content_hash = compute_content_hash(text_content)
+
+        existing_doc = (
+            db.query(Document)
+            .filter(
+                Document.workspace_id == workspace_id,
+                Document.content_hash == content_hash,
+                Document.status == "active",
+                Document.id != db_doc.id,
+            )
+            .first()
+        )
+        if existing_doc is not None:
+            logger.info(
+                "Skipping re-embedding duplicate PDF content in workspace_id=%s (doc_id=%s)",
+                workspace_id,
+                existing_doc.id,
+            )
+            db.delete(db_doc)
+            db.commit()
+            return existing_doc
+
         db_doc.content_text = text_content
+        db_doc.content_hash = content_hash
 
         num_chunks = add_document_chunks(
             workspace_id=workspace_id,
@@ -177,24 +302,37 @@ async def upload_document(
             doc_name=filename,
             content=text_content,
             source_type="pdf",
+            user_id=current_user.id,
         )
 
-        db_doc.status = "active" if num_chunks > 0 else "failed"
+        if num_chunks > 0:
+            db_doc.status = "active"
+            db_doc.error_code = None
+        else:
+            db_doc.status = "failed"
+            db_doc.error_code = "EMPTY_CONTENT"
+            _fail_document_and_cleanup(db, db_doc, workspace_id, current_user.id, "EMPTY_CONTENT")
         db.commit()
         db.refresh(db_doc)
         return db_doc
 
     except ValueError as ve:
-        db_doc.status = "failed"
-        db.commit()
+        _fail_document_and_cleanup(db, db_doc, workspace_id, current_user.id, "INVALID_DOCUMENT")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(ve),
         ) from ve
+    except VectorStoreUnavailable as exc:
+        _fail_document_and_cleanup(
+            db, db_doc, workspace_id, current_user.id, "VECTOR_STORE_UNAVAILABLE"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Vector store is temporarily unavailable. Please try again later.",
+        ) from exc
     except Exception as exc:
         logger.exception("Failed to process uploaded PDF for doc_id=%s", db_doc.id)
-        db_doc.status = "failed"
-        db.commit()
+        _fail_document_and_cleanup(db, db_doc, workspace_id, current_user.id, "INGESTION_FAILED")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to process PDF document.",
@@ -220,99 +358,49 @@ def add_link_source(
     try:
         if source_type == "website":
             parsed_web = parse_web_url(url)
-            web_title = parsed_web["title"]
-            text_content = parsed_web["content"]
-            web_url = parsed_web["url"]
-            name = f"{web_title} (Web)"
-
-            db_doc = Document(
-                name=name,
-                source_type="website",
-                source_url=web_url,
-                content_text=text_content,
-                status="processing",
-                workspace_id=workspace_id,
+            added_docs.append(
+                _ingest_text_document(
+                    db=db,
+                    workspace_id=workspace_id,
+                    user_id=current_user.id,
+                    name=f"{parsed_web['title']} (Web)",
+                    source_type="website",
+                    text_content=parsed_web["content"],
+                    source_url=parsed_web["url"],
+                )
             )
-            db.add(db_doc)
-            db.commit()
-            db.refresh(db_doc)
-
-            add_document_chunks(
-                workspace_id=workspace_id,
-                doc_id=db_doc.id,
-                doc_name=name,
-                content=text_content,
-                source_type="website",
-                source_url=web_url,
-            )
-            db_doc.status = "active"
-            db.commit()
-            added_docs.append(db_doc)
 
         elif source_type == "youtube":
             parsed_yt = parse_youtube_transcript(url)
-            yt_title = parsed_yt["title"]
-            text_content = parsed_yt["content"]
-            yt_url = parsed_yt["url"]
-            name = f"{yt_title} (YouTube)"
-
-            db_doc = Document(
-                name=name,
-                source_type="youtube",
-                source_url=yt_url,
-                content_text=text_content,
-                status="processing",
-                workspace_id=workspace_id,
+            added_docs.append(
+                _ingest_text_document(
+                    db=db,
+                    workspace_id=workspace_id,
+                    user_id=current_user.id,
+                    name=f"{parsed_yt['title']} (YouTube)",
+                    source_type="youtube",
+                    text_content=parsed_yt["content"],
+                    source_url=parsed_yt["url"],
+                )
             )
-            db.add(db_doc)
-            db.commit()
-            db.refresh(db_doc)
-
-            add_document_chunks(
-                workspace_id=workspace_id,
-                doc_id=db_doc.id,
-                doc_name=name,
-                content=text_content,
-                source_type="youtube",
-                source_url=yt_url,
-            )
-            db_doc.status = "active"
-            db.commit()
-            added_docs.append(db_doc)
 
         elif source_type == "github":
             repo_files = parse_github_repo(url)
             clean_url = url.strip().rstrip("/")
-            repo_name = clean_url.split("/")[-1]
-            repo_name = repo_name.removesuffix(".git")
+            repo_name = clean_url.split("/")[-1].removesuffix(".git")
 
             for file_obj in repo_files:
-                doc_name = f"{repo_name}/{file_obj['name']}"
-                file_content = file_obj["content"]
-
-                db_doc = Document(
-                    name=doc_name,
-                    source_type="github",
-                    source_url=url,
-                    content_text=file_content,
-                    status="processing",
-                    workspace_id=workspace_id,
+                added_docs.append(
+                    _ingest_text_document(
+                        db=db,
+                        workspace_id=workspace_id,
+                        user_id=current_user.id,
+                        name=f"{repo_name}/{file_obj['name']}",
+                        source_type="github",
+                        text_content=file_obj["content"],
+                        source_url=url,
+                    )
                 )
-                db.add(db_doc)
-                db.commit()
-                db.refresh(db_doc)
-
-                add_document_chunks(
-                    workspace_id=workspace_id,
-                    doc_id=db_doc.id,
-                    doc_name=doc_name,
-                    content=file_content,
-                    source_type="github",
-                    source_url=url,
-                )
-                db_doc.status = "active"
-                db.commit()
-                added_docs.append(db_doc)
 
         return added_docs
 
@@ -322,11 +410,16 @@ def add_link_source(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(ve),
         ) from ve
+    except VectorStoreUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Vector store is temporarily unavailable. Please try again later.",
+        ) from exc
     except Exception as exc:
         logger.exception("Failed to process source link for workspace_id=%s", workspace_id)
         db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to process source link.",
         ) from exc
 
@@ -351,12 +444,31 @@ def chat_query(
             detail=str(ve),
         ) from ve
 
-    search_results = search_workspace(workspace_id, query_in.message, top_k=5)
+    try:
+        search_results = search_workspace(
+            workspace_id,
+            query_in.message,
+            user_id=current_user.id,
+            top_k=5,
+        )
+    except VectorStoreUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Vector store is temporarily unavailable. Please try again later.",
+        ) from exc
+
+    has_documents = (
+        db.query(Document.id)
+        .filter(Document.workspace_id == workspace_id, Document.status == "active")
+        .first()
+        is not None
+    )
     llm_output = generate_answer(
         query_in.message,
         search_results,
         provider=query_in.provider,
         model=query_in.model,
+        has_documents=has_documents,
     )
 
     answer_text = llm_output["content"]
