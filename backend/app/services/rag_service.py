@@ -376,6 +376,10 @@ def add_document_chunks(
     chunks = split_document_text(content)
     if not chunks:
         return 0
+    if len(chunks) > settings.MAX_CHUNKS_PER_DOC:
+        raise ValueError(
+            f"Document exceeds maximum allowed chunks ({settings.MAX_CHUNKS_PER_DOC})."
+        )
 
     content_hash = compute_content_hash(content)
     if existing_content_hash and existing_content_hash == content_hash:
