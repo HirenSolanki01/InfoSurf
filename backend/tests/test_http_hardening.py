@@ -216,8 +216,9 @@ def test_chat_query_rejects_model_settings_and_disallowed_models(
         headers={"Authorization": auth_header},
         json={"message": "What does InfoSurf use?", "provider": "ollama", "model": "llama3.1"},
     )
-    assert chat_res.status_code == 200
-    assert "xyz123" not in chat_res.json()["answer"]
+    assert chat_res.status_code == 503
+    assert "xyz123" not in chat_res.text
+    assert "offline matcher" not in chat_res.text.lower()
 
 
 def test_chat_query_rate_limit_returns_429(

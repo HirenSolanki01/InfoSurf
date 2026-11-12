@@ -373,7 +373,7 @@ def test_score_threshold_and_pdf_page_chunk_metadata(client: TestClient) -> None
         json={"message": "xylophone baroque counterpoint conservatory"},
     )
     assert unrelated_res.status_code == 200
-    assert "not find relevant information in your sources" in unrelated_res.json()["answer"].lower()
+    assert "not found in your sources" in unrelated_res.json()["answer"].lower()
 
 
 def test_workspace_delete_cleans_vectors_and_failed_ingestion_cleans_partial_vectors(
