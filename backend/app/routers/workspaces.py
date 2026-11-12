@@ -3,6 +3,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -48,7 +49,14 @@ def create_workspace(
 
     db_workspace = Workspace(name=workspace_in.name, user_id=current_user.id)
     db.add(db_workspace)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A workspace with this name already exists.",
+        ) from exc
     db.refresh(db_workspace)
     return db_workspace
 

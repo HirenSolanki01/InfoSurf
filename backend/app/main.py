@@ -17,7 +17,7 @@ from sqlalchemy import text
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import settings
-from app.database import Base, SessionLocal, engine
+from app.database import SessionLocal
 from app.limiter import limiter, rate_limit_exceeded_handler
 from app.routers import auth, chat, workspaces
 from app.routers import settings as settings_router
@@ -200,9 +200,8 @@ async def _periodic_stale_cleanup_loop(interval_seconds: int = 900) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize logging, DB tables, embedding model, Qdrant collection, and cleanup."""
+    """Initialize logging, embedding model, Qdrant collection, and periodic cleanup."""
     _configure_logging()
-    Base.metadata.create_all(bind=engine)
 
     rag_service.warmup_embedding_model()
     try:

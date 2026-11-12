@@ -62,6 +62,9 @@ class Settings(BaseSettings):
 
     # Databases & Vector Store
     DATABASE_URL: str = DEFAULT_DATABASE_URL
+    DB_POOL_SIZE: int = Field(default=10, ge=1, le=100)
+    DB_MAX_OVERFLOW: int = Field(default=20, ge=0, le=200)
+    DB_POOL_RECYCLE_SECONDS: int = Field(default=1800, ge=60, le=86400)
     QDRANT_URL: str | None = None
     QDRANT_API_KEY: SecretStr | None = None
     QDRANT_COLLECTION: str = "infosurf_chunks"
