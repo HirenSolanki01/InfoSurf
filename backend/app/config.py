@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -73,15 +74,24 @@ class Settings(BaseSettings):
     # Ingestion & Resource Limits
     MAX_UPLOAD_MB: int = 15
     MAX_PDF_PAGES: int = 300
+    PDF_PARSE_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=300)
     MAX_WEB_BYTES: int = 5_000_000
     MAX_GITHUB_ZIP_MB: int = 50
     MAX_GITHUB_FILES: int = 60
     MAX_CHUNKS_PER_DOC: int = 2000
+    MAX_DOCS_PER_WORKSPACE: int = Field(default=200, ge=1, le=10000)
+    MAX_DOCS_PER_USER: int = Field(default=1000, ge=1, le=50000)
+    HTTP_CONNECT_TIMEOUT_SECONDS: int = Field(default=5, ge=1, le=60)
+    HTTP_READ_TIMEOUT_SECONDS: int = Field(default=20, ge=1, le=120)
+    GITHUB_TOKEN: SecretStr | None = None
 
     # LLM Options (server-side only)
     LLM_PROVIDER: Literal["local", "ollama", "gemini", "openai"] = "local"
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.1"
+    ALLOWED_OLLAMA_HOSTS: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["localhost", "127.0.0.1", "ollama"]
+    )
     GEMINI_API_KEY: SecretStr | None = None
     OPENAI_API_KEY: SecretStr | None = None
 
@@ -102,7 +112,7 @@ class Settings(BaseSettings):
                 )
         return SecretStr(raw)
 
-    @field_validator("FRONTEND_ORIGINS", "ALLOWED_HOSTS", mode="before")
+    @field_validator("FRONTEND_ORIGINS", "ALLOWED_HOSTS", "ALLOWED_OLLAMA_HOSTS", mode="before")
     @classmethod
     def parse_string_lists(cls, value: Any) -> list[str]:
         """Accept comma-separated strings or lists for origin and host allowlists."""
@@ -136,6 +146,16 @@ class Settings(BaseSettings):
                 raise ValueError("QDRANT_API_KEY is required in production.")
             if not self.ALLOWED_HOSTS or any("*" in h for h in self.ALLOWED_HOSTS):
                 raise ValueError("ALLOWED_HOSTS must be explicit (no wildcards) in production.")
+            ollama_parsed = urlsplit(self.OLLAMA_BASE_URL.strip())
+            ollama_host = (ollama_parsed.hostname or "").lower()
+            allowed_ollama = {h.lower() for h in self.ALLOWED_OLLAMA_HOSTS}
+            if (
+                ollama_parsed.scheme not in ("http", "https")
+                or not ollama_host
+                or "*" in allowed_ollama
+                or ollama_host not in allowed_ollama
+            ):
+                raise ValueError("OLLAMA_BASE_URL host must be in ALLOWED_OLLAMA_HOSTS in production.")
         return self
 
     def get_allowed_models(self) -> dict[str, list[str]]:
