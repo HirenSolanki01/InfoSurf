@@ -68,10 +68,11 @@ def test_readiness_endpoint_handles_qdrant_failure_without_leaking_error(
     ok_res = client.get("/ready")
     assert ok_res.status_code == 200
 
-    def _boom() -> None:
-        raise RuntimeError("sensitive internal connection string leak")
+    class _BrokenQdrantClient:
+        def get_collections(self) -> None:
+            raise RuntimeError("sensitive internal connection string leak")
 
-    monkeypatch.setattr(rag_service.qdrant_client, "get_collections", _boom)
+    monkeypatch.setattr(rag_service, "get_qdrant_client", lambda: _BrokenQdrantClient())
     fail_res = client.get("/ready")
     assert fail_res.status_code == 503
     assert "sensitive internal" not in fail_res.text

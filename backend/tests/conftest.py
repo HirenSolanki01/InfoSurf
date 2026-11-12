@@ -22,9 +22,12 @@ os.environ["QDRANT_PATH"] = str(_TEST_TMP_DIR / "qdrant")
 os.environ["FRONTEND_ORIGINS"] = "http://localhost:5173"
 os.environ["ALLOWED_HOSTS"] = "localhost,127.0.0.1,testserver"
 
+from app.config import settings  # noqa: E402
 from app.database import Base, get_db  # noqa: E402
 from app.limiter import limiter  # noqa: E402
 from app.main import app  # noqa: E402
+from app.services import rag_service  # noqa: E402
+from tests.helpers import FakeEmbedder  # noqa: E402
 
 SQLALCHEMY_TEST_DATABASE_URL = "sqlite://"
 
@@ -40,17 +43,22 @@ TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_
 def cleanup_temp_dir() -> Generator[None]:
     """Remove temporary boot directories after the test session finishes."""
     yield
+    rag_service.reset_qdrant_client()
     shutil.rmtree(_TEST_TMP_DIR, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
 def reset_database_and_limits() -> Generator[None]:
-    """Recreate database tables and clear rate-limit counters before each test."""
+    """Recreate DB tables, reset Qdrant state, and install deterministic FakeEmbedder."""
+    rag_service.reset_qdrant_client()
+    shutil.rmtree(settings.QDRANT_PATH, ignore_errors=True)
+    rag_service._embedding_model = FakeEmbedder()
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
     limiter._storage.reset()
     limiter.enabled = True
     yield
+    rag_service.reset_qdrant_client()
 
 
 @pytest.fixture()
