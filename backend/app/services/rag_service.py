@@ -45,6 +45,9 @@ _qdrant_client: QdrantClient | None = None
 _model_lock = threading.Lock()
 _embedding_model: Any | None = None
 
+_reranker_lock = threading.Lock()
+_reranker_model: Any | None = None
+
 _collection_lock = threading.Lock()
 _collection_ready = False
 
@@ -439,16 +442,62 @@ def add_document_chunks(
     return len(chunks)
 
 
+def get_reranker_model() -> Any:
+    """Lazily load and cache the cross-encoder reranker model when enabled."""
+    global _reranker_model
+    if _reranker_model is not None:
+        return _reranker_model
+
+    with _reranker_lock:
+        if _reranker_model is None:
+            from sentence_transformers import CrossEncoder
+
+            logger.info("Loading cross-encoder reranker '%s'", settings.RERANKER_MODEL)
+            _reranker_model = CrossEncoder(settings.RERANKER_MODEL)
+        return _reranker_model
+
+
+def rerank_chunks(
+    query: str,
+    chunks: list[dict[str, Any]],
+    top_k: int,
+) -> list[dict[str, Any]]:
+    """Optionally rerank candidate chunks via CrossEncoder when ENABLE_RERANKER is active."""
+    if not chunks:
+        return []
+    if not settings.ENABLE_RERANKER or len(chunks) <= 1:
+        return chunks[:top_k]
+
+    try:
+        reranker = get_reranker_model()
+        pairs = [(query, str(chunk.get("text") or "")) for chunk in chunks]
+        raw_scores = reranker.predict(pairs)
+        scores = raw_scores.tolist() if hasattr(raw_scores, "tolist") else list(raw_scores)
+        rescored: list[dict[str, Any]] = []
+        for chunk, r_score in zip(chunks, scores, strict=True):
+            updated = dict(chunk)
+            updated["rerank_score"] = float(r_score)
+            rescored.append(updated)
+        rescored.sort(key=lambda item: float(item.get("rerank_score", 0.0)), reverse=True)
+        return rescored[:top_k]
+    except Exception:
+        logger.warning("Cross-encoder reranking failed; falling back to vector order", exc_info=True)
+        return chunks[:top_k]
+
+
 def search_workspace(
     workspace_id: int,
     query: str,
     user_id: int,
-    top_k: int = 5,
+    top_k: int | None = None,
     score_threshold: float | None = None,
 ) -> list[dict[str, Any]]:
     """Run a tenant-isolated semantic search constrained to user_id and workspace_id."""
     if not query or not query.strip():
         return []
+
+    effective_top_k = settings.RAG_TOP_K if top_k is None else top_k
+    fetch_limit = max(effective_top_k * 3, 15) if settings.ENABLE_RERANKER else effective_top_k
 
     ensure_collection_exists()
     model = get_embedding_model()
@@ -482,7 +531,7 @@ def search_workspace(
             collection_name=settings.QDRANT_COLLECTION,
             query=query_vector,
             query_filter=tenant_filter,
-            limit=top_k,
+            limit=fetch_limit,
             score_threshold=threshold,
         ),
     )
@@ -508,7 +557,7 @@ def search_workspace(
             }
         )
 
-    return results
+    return rerank_chunks(query, results, top_k=effective_top_k)
 
 
 def delete_document_vectors(workspace_id: int, doc_id: int, user_id: int) -> None:
