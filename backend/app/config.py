@@ -1,36 +1,148 @@
-import os
-from pathlib import Path
+"""Application configuration validated at startup via pydantic-settings."""
 
-from pydantic_settings import BaseSettings
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATABASE_URL = f"sqlite:///{(BACKEND_DIR / 'database.db').as_posix()}"
 DEFAULT_QDRANT_PATH = str(BACKEND_DIR / "vector_store")
 
+_OLD_DEFAULT_SECRET = "infosurf_super_secret_key_development_only_123456789"
+_FORBIDDEN_SECRET_SUBSTRINGS = ("change", "secret_key", "example")
+
+ALLOWED_LLM_MODELS: dict[str, list[str]] = {
+    "local": ["local"],
+    "ollama": ["llama3.1", "llama3.2", "mistral", "qwen2.5"],
+    "gemini": ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-2.5-flash"],
+    "openai": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+}
+
+
+def _parse_csv_list(value: Any) -> list[str]:
+    """Parse a comma-separated string or sequence into a stripped list of strings."""
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    if isinstance(value, (list, tuple, set)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    raise ValueError("Expected a comma-separated string or list of strings.")
+
 
 class Settings(BaseSettings):
+    """Validated runtime settings loaded from environment variables and .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=True,
+    )
+
     PROJECT_NAME: str = "InfoSurf"
+    ENVIRONMENT: Literal["development", "production"] = "development"
 
-    # Security
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "infosurf_super_secret_key_development_only_123456789")
+    # Security & JWT
+    SECRET_KEY: SecretStr
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    JWT_ISSUER: str = "infosurf"
+    JWT_AUDIENCE: str = "infosurf-api"
 
-    # Databases
-    DATABASE_URL: str = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
-    QDRANT_PATH: str = os.getenv("QDRANT_PATH", DEFAULT_QDRANT_PATH)
-    QDRANT_HOST: str | None = os.getenv("QDRANT_HOST", None)
-    QDRANT_PORT: int = int(os.getenv("QDRANT_PORT", "6333"))
-    
-    # LLM Options
-    LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "local")  # options: local, ollama, gemini, openai
-    OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "llama3.1")
-    
-    GEMINI_API_KEY: str | None = os.getenv("GEMINI_API_KEY", None)
-    OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY", None)
-    
-    class Config:
-        case_sensitive = True
+    # CORS & Host Protection
+    FRONTEND_ORIGINS: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["http://localhost:5173"]
+    )
+    ALLOWED_HOSTS: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["localhost", "127.0.0.1", "testserver"]
+    )
 
-settings = Settings()
+    # Databases & Vector Store
+    DATABASE_URL: str = DEFAULT_DATABASE_URL
+    QDRANT_URL: str | None = None
+    QDRANT_API_KEY: SecretStr | None = None
+    QDRANT_COLLECTION: str = "infosurf_chunks"
+    QDRANT_PATH: str = DEFAULT_QDRANT_PATH
+    # Kept temporarily until Phase 2 rewrites rag_service.py to Qdrant Cloud
+    QDRANT_HOST: str | None = None
+    QDRANT_PORT: int = 6333
+
+    # Ingestion & Resource Limits
+    MAX_UPLOAD_MB: int = 15
+    MAX_PDF_PAGES: int = 300
+    MAX_WEB_BYTES: int = 5_000_000
+    MAX_GITHUB_ZIP_MB: int = 50
+    MAX_GITHUB_FILES: int = 60
+    MAX_CHUNKS_PER_DOC: int = 2000
+
+    # LLM Options (server-side only)
+    LLM_PROVIDER: Literal["local", "ollama", "gemini", "openai"] = "local"
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "llama3.1"
+    GEMINI_API_KEY: SecretStr | None = None
+    OPENAI_API_KEY: SecretStr | None = None
+
+    @field_validator("SECRET_KEY")
+    @classmethod
+    def validate_secret_key(cls, value: SecretStr) -> SecretStr:
+        """Ensure SECRET_KEY is strong and not a known placeholder or legacy default."""
+        raw = value.get_secret_value().strip()
+        if len(raw) < 32:
+            raise ValueError("SECRET_KEY must be at least 32 characters long.")
+        if raw == _OLD_DEFAULT_SECRET:
+            raise ValueError("SECRET_KEY must not use the legacy default value.")
+        lowered = raw.lower()
+        for forbidden in _FORBIDDEN_SECRET_SUBSTRINGS:
+            if forbidden in lowered:
+                raise ValueError(
+                    f"SECRET_KEY must not contain placeholder text '{forbidden}'."
+                )
+        return SecretStr(raw)
+
+    @field_validator("FRONTEND_ORIGINS", "ALLOWED_HOSTS", mode="before")
+    @classmethod
+    def parse_string_lists(cls, value: Any) -> list[str]:
+        """Accept comma-separated strings or lists for origin and host allowlists."""
+        return _parse_csv_list(value)
+
+    @field_validator("QDRANT_URL", mode="before")
+    @classmethod
+    def normalize_optional_url(cls, value: Any) -> str | None:
+        """Treat blank strings as None for optional URL configuration."""
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def validate_production_constraints(self) -> "Settings":
+        """Enforce stricter security invariants in production."""
+        if not self.FRONTEND_ORIGINS:
+            raise ValueError("FRONTEND_ORIGINS must contain at least one origin.")
+        if (
+            self.ENVIRONMENT == "production"
+            and any("*" in origin for origin in self.FRONTEND_ORIGINS)
+        ):
+            raise ValueError("Wildcard FRONTEND_ORIGINS is not allowed in production.")
+        if self.ENVIRONMENT == "production":
+            if not self.QDRANT_URL:
+                raise ValueError("QDRANT_URL is required in production.")
+            if not self.QDRANT_URL.startswith("https://"):
+                raise ValueError("QDRANT_URL must use https:// in production.")
+            if self.QDRANT_API_KEY is None or not self.QDRANT_API_KEY.get_secret_value().strip():
+                raise ValueError("QDRANT_API_KEY is required in production.")
+            if not self.ALLOWED_HOSTS or any("*" in h for h in self.ALLOWED_HOSTS):
+                raise ValueError("ALLOWED_HOSTS must be explicit (no wildcards) in production.")
+        return self
+
+    def get_allowed_models(self) -> dict[str, list[str]]:
+        """Return server-allowlisted models per provider, including configured Ollama model."""
+        models = {k: list(v) for k, v in ALLOWED_LLM_MODELS.items()}
+        if self.OLLAMA_MODEL and self.OLLAMA_MODEL not in models["ollama"]:
+            models["ollama"].insert(0, self.OLLAMA_MODEL)
+        return models
+
+
+settings = Settings()  # type: ignore[call-arg]

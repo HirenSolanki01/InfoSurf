@@ -1,3 +1,4 @@
+argon2-cffi==25.1.0
 beautifulsoup4==4.15.0
 email-validator==2.3.0
 fastapi==0.141.1
@@ -11,6 +12,7 @@ python-multipart==0.0.32
 qdrant-client==1.19.0
 requests==2.34.2
 sentence-transformers==5.7.0
+slowapi==0.1.10
 sqlalchemy==2.0.51
 uvicorn[standard]==0.52.1
 youtube-transcript-api==1.2.4
