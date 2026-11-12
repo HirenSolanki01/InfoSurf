@@ -233,17 +233,19 @@ def test_deterministic_point_ids_and_content_hash_skips_reembedding(
     ).json()["id"]
 
     monkeypatch_pdf = b"%PDF-1.4 duplicate test bytes"
-    from app.routers import chat as chat_router
+    from app.services import document_parser
 
-    orig_parse_pdf = chat_router.parse_pdf
-    chat_router.parse_pdf = lambda _b: "Repeated PDF text for deduplication verification."  # type: ignore[assignment]
+    orig_validate_pdf = document_parser.validate_pdf_upload
+    orig_parse_pdf = document_parser.parse_pdf
+    document_parser.validate_pdf_upload = lambda _b, name: name  # type: ignore[assignment]
+    document_parser.parse_pdf = lambda _b: "Repeated PDF text for deduplication verification."  # type: ignore[assignment]
     try:
         r1 = client.post(
             f"/api/chat/{ws_id}/upload",
             headers={"Authorization": header},
             files={"file": ("doc1.pdf", monkeypatch_pdf, "application/pdf")},
         )
-        assert r1.status_code == 200
+        assert r1.status_code == 202
         calls_after_first = embedder.encode_calls
 
         r2 = client.post(
@@ -251,14 +253,18 @@ def test_deterministic_point_ids_and_content_hash_skips_reembedding(
             headers={"Authorization": header},
             files={"file": ("doc1_copy.pdf", monkeypatch_pdf, "application/pdf")},
         )
-        assert r2.status_code == 200
-        assert r2.json()["id"] == r1.json()["id"]
+        assert r2.status_code == 202
         assert embedder.encode_calls == calls_after_first
+        docs_res = client.get(f"/api/chat/{ws_id}/documents", headers={"Authorization": header})
+        assert docs_res.status_code == 200
+        assert len(docs_res.json()) == 1
+        assert docs_res.json()[0]["id"] == r1.json()["id"]
         stored_doc = db_session.query(Document).filter(Document.id == r1.json()["id"]).first()
         assert stored_doc is not None
         assert stored_doc.content_hash is not None
     finally:
-        chat_router.parse_pdf = orig_parse_pdf
+        document_parser.validate_pdf_upload = orig_validate_pdf
+        document_parser.parse_pdf = orig_parse_pdf
 
 
 def test_batching_64_wait_true_and_tenacity_retry_to_503(
@@ -332,19 +338,22 @@ def test_score_threshold_and_pdf_page_chunk_metadata(client: TestClient) -> None
         "--- Page 2 ---\n"
         "Qdrant stores normalized cosine similarity vectors and enforces tenant payload filters."
     )
-    from app.routers import chat as chat_router
+    from app.services import document_parser
 
-    orig_parse_pdf = chat_router.parse_pdf
-    chat_router.parse_pdf = lambda _b: pdf_text  # type: ignore[assignment]
+    orig_validate_pdf = document_parser.validate_pdf_upload
+    orig_parse_pdf = document_parser.parse_pdf
+    document_parser.validate_pdf_upload = lambda _b, name: name  # type: ignore[assignment]
+    document_parser.parse_pdf = lambda _b: pdf_text  # type: ignore[assignment]
     try:
         up = client.post(
             f"/api/chat/{ws_id}/upload",
             headers={"Authorization": header},
             files={"file": ("guide.pdf", b"%PDF-1.4 sample", "application/pdf")},
         )
-        assert up.status_code == 200
+        assert up.status_code == 202
     finally:
-        chat_router.parse_pdf = orig_parse_pdf
+        document_parser.validate_pdf_upload = orig_validate_pdf
+        document_parser.parse_pdf = orig_parse_pdf
 
     # Relevant query includes chunk_index and inferred page metadata
     user = rag_service.search_workspace(
@@ -415,18 +424,19 @@ def test_workspace_delete_cleans_vectors_and_failed_ingestion_cleans_partial_vec
     ).json()["id"]
 
     cleanup_calls: list[tuple[int, int, int]] = []
-    from app.routers import chat as chat_router
+    from app.services import document_parser, ingestion_service
 
-    monkeypatch.setattr(chat_router, "parse_pdf", lambda _b: "Sample parsed PDF content")
+    monkeypatch.setattr(document_parser, "validate_pdf_upload", lambda _b, name: name)
+    monkeypatch.setattr(document_parser, "parse_pdf", lambda _b: "Sample parsed PDF content")
     monkeypatch.setattr(
-        chat_router,
+        ingestion_service,
         "add_document_chunks",
         lambda **_kw: (_ for _ in ()).throw(
             rag_service.VectorStoreUnavailable("simulated outage")
         ),
     )
     monkeypatch.setattr(
-        chat_router,
+        ingestion_service,
         "delete_document_vectors",
         lambda workspace_id, doc_id, user_id: cleanup_calls.append(
             (workspace_id, doc_id, user_id)
@@ -438,7 +448,7 @@ def test_workspace_delete_cleans_vectors_and_failed_ingestion_cleans_partial_vec
         headers={"Authorization": header},
         files={"file": ("broken.pdf", b"%PDF-1.4 broken", "application/pdf")},
     )
-    assert fail_up.status_code == 503
+    assert fail_up.status_code == 202
     assert len(cleanup_calls) == 1
 
     failed_doc = (
