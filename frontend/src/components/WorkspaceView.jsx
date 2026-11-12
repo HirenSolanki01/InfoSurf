@@ -26,6 +26,16 @@ const YoutubeIcon = ({ size = 15, className }) => (
   </svg>
 );
 
+const isSafeExternalUrl = (url) => {
+  if (!url || typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
 // Link Import Modal
 const ImportLinkModal = ({ isOpen, onClose, onImport, importType, setImportType, url, setUrl, loading }) => {
   if (!isOpen) return null;
@@ -214,9 +224,9 @@ const DocumentInspectorModal = ({ doc, workspaceId, token, isOpen, onClose }) =>
             )}
           </div>
 
-          {doc.source_url && (
+          {doc.source_url && isSafeExternalUrl(doc.source_url) && (
             <div style={{ fontSize: "0.82rem", wordBreak: "break-all" }}>
-              <a href={doc.source_url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-cyan-400">
+              <a href={doc.source_url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-cyan-400">
                 <ExternalLink size={12} /> {doc.source_url}
               </a>
             </div>
@@ -278,7 +288,14 @@ const CodeBlock = ({ code, language = "code" }) => {
 };
 
 // Formatted Assistant Message Renderer
-const FormattedAnswer = ({ content, citations = [], onCitationClick }) => {
+const FormattedAnswer = ({
+  content,
+  citations = [],
+  onCitationClick,
+  providerUsed = null,
+  isOfflineMode = false,
+  streaming = false,
+}) => {
   const [copiedAnswer, setCopiedAnswer] = useState(false);
 
   const handleCopyAll = () => {
@@ -324,13 +341,35 @@ const FormattedAnswer = ({ content, citations = [], onCitationClick }) => {
   return (
     <div className="assistant-response-paper">
       <div className="response-paper-header">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2" style={{ flexWrap: "wrap" }}>
           <div style={{ width: 22, height: 22, borderRadius: "50%", background: "var(--gradient-accent)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "0.7rem", fontWeight: "800", color: "#fff" }}>
             AI
           </div>
           <span style={{ fontSize: "0.84rem", fontWeight: "700", color: "var(--accent-cyan)", letterSpacing: "0.02em" }}>
             InfoSurf Research Synthesis
           </span>
+          {(isOfflineMode || providerUsed === "local") && (
+            <span
+              className="status-badge"
+              style={{ fontSize: "0.68rem", background: "rgba(245, 158, 11, 0.14)", color: "#fbbf24", border: "1px solid rgba(245, 158, 11, 0.3)" }}
+              title="Non-generative offline extractive keyword matching"
+            >
+              Offline Extractive Mode
+            </span>
+          )}
+          {providerUsed && providerUsed !== "local" && (
+            <span
+              className="status-badge"
+              style={{ fontSize: "0.68rem", background: "rgba(0, 210, 255, 0.1)", color: "var(--accent-cyan)", border: "1px solid rgba(0, 210, 255, 0.25)", textTransform: "capitalize" }}
+            >
+              {providerUsed}
+            </span>
+          )}
+          {streaming && (
+            <span style={{ fontSize: "0.7rem", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+              streaming...
+            </span>
+          )}
         </div>
 
         <button className="icon-btn flex items-center gap-1 text-xs" onClick={handleCopyAll} title="Copy response">
@@ -360,11 +399,16 @@ const FormattedAnswer = ({ content, citations = [], onCitationClick }) => {
                       if (match) {
                         const citeNum = parseInt(match[1], 10);
                         const matchedCite = citations.find(c => c.index === citeNum);
+                        const pageLabel = matchedCite?.page ? ` · p.${matchedCite.page}` : "";
                         return (
                           <span
                             key={partIdx}
                             className="citation-badge"
-                            title={matchedCite ? `${matchedCite.name} (${matchedCite.source_type})` : `Source [${citeNum}]`}
+                            title={
+                              matchedCite
+                                ? `${matchedCite.name}${pageLabel}: ${matchedCite.snippet || ""}`
+                                : `Source [${citeNum}]`
+                            }
                             onClick={() => onCitationClick && onCitationClick(matchedCite)}
                           >
                             [{citeNum}]
@@ -389,15 +433,27 @@ const FormattedAnswer = ({ content, citations = [], onCitationClick }) => {
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
             {citations.map((cite) => (
-              <div 
-                key={cite.index}
+              <div
+                key={`${cite.index}-${cite.doc_id ?? "doc"}-${cite.chunk_index ?? "chunk"}`}
                 className="citation-card"
+                style={{ maxWidth: "340px", flexDirection: "column", alignItems: "flex-start", gap: "4px" }}
                 onClick={() => onCitationClick && onCitationClick(cite)}
-                title={cite.source_url || cite.name}
+                title={cite.snippet || cite.source_url || cite.name}
               >
-                <span className="citation-index">[{cite.index}]</span>
-                <span style={{ fontWeight: "500", color: "var(--text-primary)" }}>{cite.name}</span>
-                <span style={{ color: "var(--text-muted)", fontSize: "0.72rem" }}>({cite.source_type})</span>
+                <div className="flex items-center gap-2" style={{ width: "100%" }}>
+                  <span className="citation-index">[{cite.index}]</span>
+                  <span style={{ fontWeight: "600", color: "var(--text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {cite.name}
+                  </span>
+                  <span style={{ color: "var(--text-muted)", fontSize: "0.72rem", marginLeft: "auto", whiteSpace: "nowrap" }}>
+                    {cite.page ? `p.${cite.page} · ` : ""}{cite.source_type}
+                  </span>
+                </div>
+                {cite.snippet && (
+                  <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)", lineHeight: "1.4", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                    {cite.snippet}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -696,10 +752,10 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
     }
   };
 
-  // Chat Query
+  // Chat Query with Server-Sent Events streaming
   const handleSendMessage = async (queryText = chatInput) => {
     if (!queryText.trim() || !activeWorkspace || isChatSending) return;
-    
+
     const userMessageText = queryText;
     setChatInput("");
     setIsChatSending(true);
@@ -708,42 +764,152 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
       id: Date.now(),
       role: "user",
       content: userMessageText,
-      created_at: new Date().toISOString()
+      created_at: new Date().toISOString(),
     };
-    setMessages(prev => [...prev, tempUserMsg]);
-
     const activeSettings = getSavedSettings();
+    const assistantMsgId = Date.now() + 1;
+    const streamingAssistantMsg = {
+      id: assistantMsgId,
+      role: "assistant",
+      content: "",
+      citations: [],
+      provider_used: activeSettings.provider,
+      is_offline_mode: activeSettings.provider === "local",
+      streaming: true,
+      created_at: new Date().toISOString(),
+    };
+    setMessages(prev => [...prev, tempUserMsg, streamingAssistantMsg]);
+
+    const removePlaceholder = () => {
+      setMessages(prev => prev.filter(m => m.id !== assistantMsgId));
+    };
 
     try {
-      const res = await fetch(`${API_BASE}/api/chat/${activeWorkspace.id}/query`, {
+      const res = await fetch(`${API_BASE}/api/chat/${activeWorkspace.id}/query/stream`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
+          Accept: "text/event-stream",
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           message: userMessageText,
           provider: activeSettings.provider,
-          model: activeSettings.model
-        })
+          model: activeSettings.model,
+        }),
       });
 
-      if (res.ok) {
-        const responseData = await res.json();
-        const assistantMsg = {
-          id: Date.now() + 1,
-          role: "assistant",
-          content: responseData.answer,
-          citations: responseData.citations,
-          created_at: new Date().toISOString()
-        };
-        setMessages(prev => [...prev, assistantMsg]);
-      } else {
-        const err = await res.json();
+      if (!res.ok) {
+        removePlaceholder();
+        const err = await res.json().catch(() => ({}));
         alert(err.detail || "Error communicating with knowledge engine.");
+        return;
+      }
+
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("text/event-stream") || !res.body) {
+        const responseData = await res.json();
+        setMessages(prev =>
+          prev.map(m =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  content: responseData.answer,
+                  citations: responseData.citations || [],
+                  provider_used: responseData.provider_used,
+                  is_offline_mode: Boolean(responseData.is_offline_mode),
+                  streaming: false,
+                }
+              : m
+          )
+        );
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let streamError = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop() || "";
+
+        for (const frame of frames) {
+          if (!frame.trim()) continue;
+          let eventName = "message";
+          const dataLines = [];
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event:")) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+          if (!dataLines.length) continue;
+          let payload;
+          try {
+            payload = JSON.parse(dataLines.join("\n"));
+          } catch {
+            continue;
+          }
+
+          if (eventName === "meta") {
+            setMessages(prev =>
+              prev.map(m =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      provider_used: payload.provider_used,
+                      is_offline_mode: Boolean(payload.is_offline_mode),
+                    }
+                  : m
+              )
+            );
+          } else if (eventName === "token" && payload.token) {
+            setMessages(prev =>
+              prev.map(m =>
+                m.id === assistantMsgId
+                  ? { ...m, content: m.content + payload.token }
+                  : m
+              )
+            );
+          } else if (eventName === "done") {
+            setMessages(prev =>
+              prev.map(m =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: payload.answer ?? m.content,
+                      citations: payload.citations || [],
+                      provider_used: payload.provider_used ?? m.provider_used,
+                      is_offline_mode: Boolean(payload.is_offline_mode),
+                      streaming: false,
+                    }
+                  : m
+              )
+            );
+          } else if (eventName === "error") {
+            streamError = payload.detail || "The selected AI provider is currently unavailable.";
+          }
+        }
+      }
+
+      if (streamError) {
+        removePlaceholder();
+        alert(streamError);
+      } else {
+        setMessages(prev =>
+          prev.map(m => (m.id === assistantMsgId ? { ...m, streaming: false } : m))
+        );
       }
     } catch (err) {
       console.error(err);
+      removePlaceholder();
       alert("Connection timeout or server offline.");
     } finally {
       setIsChatSending(false);
@@ -759,11 +925,11 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
 
   const currentSettings = getSavedSettings();
   const providerLabel = {
-    local: "Local Offline Matcher",
+    local: "Offline Extractive Mode",
     ollama: `Ollama (${currentSettings.model})`,
     gemini: `Gemini (${currentSettings.model})`,
     openai: `OpenAI (${currentSettings.model})`
-  }[currentSettings.provider] || "Local";
+  }[currentSettings.provider] || "Offline Extractive Mode";
 
   // Filtered documents list
   const filteredDocs = documents.filter(doc => {
@@ -1061,13 +1227,19 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
                       <FormattedAnswer
                         content={msg.content}
                         citations={msg.citations}
+                        providerUsed={msg.provider_used}
+                        isOfflineMode={Boolean(msg.is_offline_mode)}
+                        streaming={Boolean(msg.streaming)}
                         onCitationClick={(cite) => {
                           if (cite && cite.doc_id) {
                             const found = documents.find(d => d.id === cite.doc_id);
-                            if (found) setInspectingDoc(found);
-                            else if (cite.source_url) window.open(cite.source_url, "_blank");
-                          } else if (cite && cite.source_url) {
-                            window.open(cite.source_url, "_blank");
+                            if (found) {
+                              setInspectingDoc(found);
+                              return;
+                            }
+                          }
+                          if (cite && isSafeExternalUrl(cite.source_url)) {
+                            window.open(cite.source_url, "_blank", "noopener,noreferrer");
                           }
                         }}
                       />
