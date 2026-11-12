@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import Iterator
 from typing import Any
 
 from fastapi import (
@@ -15,6 +16,7 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
@@ -30,7 +32,13 @@ from app.schemas import (
     LinkImportRequest,
 )
 from app.services import ingestion_service
-from app.services.llm_service import generate_answer, resolve_provider_and_model
+from app.services.llm_service import (
+    LLMProviderError,
+    generate_answer,
+    resolve_provider_and_model,
+    rewrite_followup_query,
+    stream_answer,
+)
 from app.services.rag_service import (
     VectorStoreUnavailable,
     delete_document_vectors,
@@ -300,17 +308,55 @@ def retry_document_ingestion(
     return doc
 
 
-@router.post("/{workspace_id}/query")
-@limiter.limit("30/minute", key_func=get_user_rate_limit_key)
-def chat_query(
-    request: Request,
+def _load_recent_history(db: Session, workspace_id: int) -> list[dict[str, str]]:
+    """Load recent chronological conversation messages bounded by CHAT_HISTORY_TURNS."""
+    if settings.CHAT_HISTORY_TURNS <= 0:
+        return []
+    recent = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.workspace_id == workspace_id)
+        .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+        .limit(settings.CHAT_HISTORY_TURNS * 2)
+        .all()
+    )
+    recent.reverse()
+    return [{"role": item.role, "content": item.content} for item in recent]
+
+
+def _persist_chat_turn(
+    db: Session,
+    *,
     workspace_id: int,
+    user_text: str,
+    assistant_text: str,
+    citations: list[dict[str, Any]],
+) -> None:
+    """Persist a completed user/assistant Q&A turn."""
+    user_msg = ChatMessage(
+        workspace_id=workspace_id,
+        role="user",
+        content=user_text,
+    )
+    assistant_msg = ChatMessage(
+        workspace_id=workspace_id,
+        role="assistant",
+        content=assistant_text,
+        citations=json.dumps(citations),
+    )
+    db.add(user_msg)
+    db.add(assistant_msg)
+    db.commit()
+
+
+def _prepare_chat_turn(
+    db: Session,
+    *,
+    workspace_id: int,
+    user_id: int,
     query_in: ChatQuery,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """Query indexed workspace documents and persist the Q&A turn."""
-    verify_workspace_owner(workspace_id, current_user.id, db)
+) -> tuple[list[dict[str, str]], list[dict[str, Any]], bool]:
+    """Validate ownership/provider, rewrite follow-up query, and retrieve relevant chunks."""
+    verify_workspace_owner(workspace_id, user_id, db)
 
     try:
         resolve_provider_and_model(query_in.provider, query_in.model)
@@ -320,12 +366,20 @@ def chat_query(
             detail=str(ve),
         ) from ve
 
+    history = _load_recent_history(db, workspace_id)
+    retrieval_query = rewrite_followup_query(
+        query_in.message,
+        history=history,
+        provider=query_in.provider,
+        model=query_in.model,
+    )
+
     try:
         search_results = search_workspace(
             workspace_id,
-            query_in.message,
-            user_id=current_user.id,
-            top_k=5,
+            retrieval_query,
+            user_id=user_id,
+            top_k=settings.RAG_TOP_K,
         )
     except VectorStoreUnavailable as exc:
         raise HTTPException(
@@ -339,36 +393,130 @@ def chat_query(
         .first()
         is not None
     )
-    llm_output = generate_answer(
-        query_in.message,
-        search_results,
-        provider=query_in.provider,
-        model=query_in.model,
-        has_documents=has_documents,
+    return history, search_results, has_documents
+
+
+@router.post("/{workspace_id}/query")
+@limiter.limit("30/minute", key_func=get_user_rate_limit_key)
+def chat_query(
+    request: Request,
+    workspace_id: int,
+    query_in: ChatQuery,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Query indexed workspace documents and persist the Q&A turn."""
+    history, search_results, has_documents = _prepare_chat_turn(
+        db,
+        workspace_id=workspace_id,
+        user_id=current_user.id,
+        query_in=query_in,
     )
+
+    try:
+        llm_output = generate_answer(
+            query_in.message,
+            search_results,
+            provider=query_in.provider,
+            model=query_in.model,
+            has_documents=has_documents,
+            history=history,
+        )
+    except LLMProviderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
 
     answer_text = llm_output["content"]
     citations_list = llm_output["citations"]
 
-    user_msg = ChatMessage(
+    _persist_chat_turn(
+        db,
         workspace_id=workspace_id,
-        role="user",
-        content=query_in.message,
+        user_text=query_in.message,
+        assistant_text=answer_text,
+        citations=citations_list,
     )
-    assistant_msg = ChatMessage(
-        workspace_id=workspace_id,
-        role="assistant",
-        content=answer_text,
-        citations=json.dumps(citations_list),
-    )
-    db.add(user_msg)
-    db.add(assistant_msg)
-    db.commit()
 
     return {
         "answer": answer_text,
         "citations": citations_list,
+        "provider_used": llm_output["provider_used"],
+        "model_used": llm_output["model_used"],
+        "is_offline_mode": llm_output["is_offline_mode"],
     }
+
+
+def _format_sse(event: str, payload: dict[str, Any]) -> str:
+    """Format a Server-Sent Events frame."""
+    return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
+
+
+@router.post("/{workspace_id}/query/stream")
+@limiter.limit("30/minute", key_func=get_user_rate_limit_key)
+def chat_query_stream(
+    request: Request,
+    workspace_id: int,
+    query_in: ChatQuery,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """Stream RAG answer tokens via Server-Sent Events and persist completed turns."""
+    history, search_results, has_documents = _prepare_chat_turn(
+        db,
+        workspace_id=workspace_id,
+        user_id=current_user.id,
+        query_in=query_in,
+    )
+    session_factory = _background_session_factory(db)
+
+    def _event_stream() -> Iterator[str]:
+        try:
+            for item in stream_answer(
+                query_in.message,
+                search_results,
+                provider=query_in.provider,
+                model=query_in.model,
+                has_documents=has_documents,
+                history=history,
+            ):
+                event_name = str(item.get("event") or "message")
+                payload = {k: v for k, v in item.items() if k != "event"}
+                if event_name == "done":
+                    persist_db = session_factory()
+                    try:
+                        _persist_chat_turn(
+                            persist_db,
+                            workspace_id=workspace_id,
+                            user_text=query_in.message,
+                            assistant_text=str(payload.get("answer") or ""),
+                            citations=list(payload.get("citations") or []),
+                        )
+                    finally:
+                        persist_db.close()
+                yield _format_sse(event_name, payload)
+        except LLMProviderError as exc:
+            yield _format_sse("error", {"detail": str(exc)})
+        except Exception:
+            logger.exception(
+                "Unexpected error during SSE streaming for workspace_id=%s",
+                workspace_id,
+            )
+            yield _format_sse(
+                "error",
+                {"detail": "An error occurred while generating the response."},
+            )
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/{workspace_id}/history", response_model=list[ChatMessageResponse])
