@@ -234,7 +234,7 @@ class ChatQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     message: str = Field(..., min_length=1, max_length=4000)
-    provider: Literal["local", "ollama", "gemini", "openai"] | None = None
+    provider: Literal["local", "ollama", "gemini", "openai", "groq"] | None = None
     model: str | None = Field(default=None, max_length=100)
 
     @field_validator("message")

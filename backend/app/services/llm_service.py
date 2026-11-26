@@ -643,15 +643,20 @@ class GroqProvider(LLMProvider):
                 timeout=settings.LLM_TIMEOUT_SECONDS,
             )
             if res.status_code != 200:
-                logger.error("Groq API returned HTTP %s", res.status_code)
-                raise LLMProviderError("The selected AI provider is currently unavailable.")
+                try:
+                    err_data = res.json()
+                    err_msg = err_data.get("error", {}).get("message") or f"Groq returned HTTP {res.status_code}"
+                except Exception:
+                    err_msg = f"Groq returned HTTP {res.status_code}"
+                logger.error("Groq API returned HTTP %s: %s", res.status_code, err_msg)
+                raise LLMProviderError(f"Groq error: {err_msg}")
             data = res.json()
             return str(data["choices"][0]["message"]["content"])
         except LLMProviderError:
             raise
         except Exception as exc:
             logger.exception("Groq generation failed")
-            raise LLMProviderError("The selected AI provider is currently unavailable.") from exc
+            raise LLMProviderError(f"Groq request failed: {exc}") from exc
 
     def stream(self, messages: list[dict[str, str]], model: str) -> Iterator[str]:
         key = self._api_key()
@@ -668,8 +673,13 @@ class GroqProvider(LLMProvider):
             )
             if res.status_code != 200:
                 res.close()
-                logger.error("Groq streaming returned HTTP %s", res.status_code)
-                raise LLMProviderError("The selected AI provider is currently unavailable.")
+                try:
+                    err_data = res.json()
+                    err_msg = err_data.get("error", {}).get("message") or f"Groq returned HTTP {res.status_code}"
+                except Exception:
+                    err_msg = f"Groq returned HTTP {res.status_code}"
+                logger.error("Groq streaming returned HTTP %s: %s", res.status_code, err_msg)
+                raise LLMProviderError(f"Groq error: {err_msg}")
             try:
                 for event_data in _iter_sse_json_events(res):
                     choices = event_data.get("choices")
@@ -684,7 +694,7 @@ class GroqProvider(LLMProvider):
             raise
         except Exception as exc:
             logger.exception("Groq streaming failed")
-            raise LLMProviderError("The selected AI provider is currently unavailable.") from exc
+            raise LLMProviderError(f"Groq streaming failed: {exc}") from exc
 
 
 def resolve_provider_and_model(

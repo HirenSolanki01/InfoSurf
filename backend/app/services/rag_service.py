@@ -143,8 +143,14 @@ def get_qdrant_client() -> QdrantClient:
                 "(development only)."
             )
             os.makedirs(settings.QDRANT_PATH, exist_ok=True)
-            _qdrant_client = QdrantClient(path=settings.QDRANT_PATH)
-            return _qdrant_client
+            try:
+                _qdrant_client = QdrantClient(path=settings.QDRANT_PATH)
+                return _qdrant_client
+            except Exception as exc:
+                logger.exception("Failed to open local Qdrant storage at %s", settings.QDRANT_PATH)
+                raise VectorStoreUnavailable(
+                    "Local vector store is currently locked by another process. Please ensure only one backend instance is running."
+                ) from exc
 
         raise VectorStoreUnavailable(
             "QDRANT_URL must be configured when ENVIRONMENT is not 'development'."

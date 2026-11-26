@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from pytest import MonkeyPatch
@@ -445,10 +446,22 @@ def test_groq_provider_and_custom_model_resolution(monkeypatch: pytest.MonkeyPat
         def close(self) -> None:
             pass
 
+        def json(self) -> dict[str, Any]:
+            return {"error": {"message": "Rate limit exceeded on Groq"}}
+
     monkeypatch.setattr(llm_service.requests, "post", lambda *_a, **_kw: _FakeErrResp())
-    with pytest.raises(llm_service.LLMProviderError):
+    with pytest.raises(llm_service.LLMProviderError, match="Groq error: Rate limit exceeded on Groq"):
         groq_user.generate([{"role": "user", "content": "hi"}], "llama-3.3-70b-versatile")
-    with pytest.raises(llm_service.LLMProviderError):
+    with pytest.raises(llm_service.LLMProviderError, match="Groq error: Rate limit exceeded on Groq"):
+        list(groq_user.stream([{"role": "user", "content": "hi"}], "llama-3.3-70b-versatile"))
+
+    def _fail_post(*_a: Any, **_kw: Any) -> Any:
+        raise requests.RequestException("network outage")
+
+    monkeypatch.setattr(llm_service.requests, "post", _fail_post)
+    with pytest.raises(llm_service.LLMProviderError, match="Groq request failed"):
+        groq_user.generate([{"role": "user", "content": "hi"}], "llama-3.3-70b-versatile")
+    with pytest.raises(llm_service.LLMProviderError, match="Groq streaming failed"):
         list(groq_user.stream([{"role": "user", "content": "hi"}], "llama-3.3-70b-versatile"))
 
 

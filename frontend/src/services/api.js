@@ -234,6 +234,10 @@ export const validateSourceUrl = (sourceType, rawUrl) => {
 };
 
 export const getSafeErrorMessage = (status, detail, fallback) => {
+  if (Array.isArray(detail)) {
+    const combined = detail.map((d) => d.msg || JSON.stringify(d)).join("; ");
+    if (combined.trim()) return combined.trim().slice(0, 220);
+  }
   if (status >= 500) {
     return fallback || "A server error occurred. Please try again shortly.";
   }
