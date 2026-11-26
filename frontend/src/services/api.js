@@ -249,9 +249,11 @@ export const getSavedSettings = () => {
     const saved = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!saved) return defaults;
     const parsed = JSON.parse(saved);
+    const provider = parsed?.provider || defaults.provider;
+    const model = provider === "local" ? "local" : (parsed?.model || defaults.model);
     const sanitized = {
-      provider: parsed?.provider || defaults.provider,
-      model: parsed?.model || defaults.model,
+      provider,
+      model,
     };
     if (parsed && ("apiKey" in parsed || "ollamaUrl" in parsed)) {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(sanitized));
@@ -263,9 +265,11 @@ export const getSavedSettings = () => {
 };
 
 export const saveSettings = (nextSettings) => {
+  const provider = nextSettings?.provider || "local";
+  const model = provider === "local" ? "local" : (nextSettings?.model || "local");
   const clean = {
-    provider: nextSettings?.provider || "local",
-    model: nextSettings?.model || "local",
+    provider,
+    model,
   };
   try {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));

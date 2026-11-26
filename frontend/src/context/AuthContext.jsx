@@ -84,14 +84,22 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (email, password) => {
     setError(null);
-    const response = await fetch(`${API_BASE}/api/auth/login`, {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ email, password }),
-    });
+    let response;
+    try {
+      response = await fetch(`${API_BASE}/api/auth/login`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email, password }),
+      });
+    } catch {
+      const netMsg =
+        "Could not reach authentication server. Please ensure the backend is running at http://localhost:8000.";
+      setError(netMsg);
+      throw new Error(netMsg);
+    }
 
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
@@ -108,14 +116,22 @@ export const AuthProvider = ({ children }) => {
 
   const signup = async (email, password) => {
     setError(null);
-    const response = await fetch(`${API_BASE}/api/auth/signup`, {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ email, password }),
-    });
+    let response;
+    try {
+      response = await fetch(`${API_BASE}/api/auth/signup`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email, password }),
+      });
+    } catch {
+      const netMsg =
+        "Could not reach authentication server. Please ensure the backend is running at http://localhost:8000.";
+      setError(netMsg);
+      throw new Error(netMsg);
+    }
 
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));

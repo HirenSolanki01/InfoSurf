@@ -190,7 +190,7 @@ const DarkSelect = ({ id, labelId, options, value, onChange, disabled = false })
   );
 };
 
-const SettingsModal = ({ isOpen, onClose }) => {
+const SettingsModal = ({ isOpen, onClose, onSave }) => {
   const { token } = useAuth();
   const { showToast } = useToast();
   const [settings, setSettings] = useState(getSavedSettings);
@@ -318,7 +318,16 @@ const SettingsModal = ({ isOpen, onClose }) => {
   const handleSaveKeyClick = async () => {
     const ok = await submitUserApiKey(apiKeyInput);
     if (ok) {
-      setSaveStatus("API key encrypted and saved on server.");
+      const chosenModel = isCustomModel
+        ? (settings.model || "").trim() || availableModels[0]
+        : selectedModel;
+      const cleanSettings = saveSettings({
+        provider: settings.provider,
+        model: chosenModel,
+      });
+      setSettings(cleanSettings);
+      if (onSave) onSave(cleanSettings);
+      setSaveStatus(`${providerMeta.label} active & key saved securely.`);
     }
   };
 
@@ -358,6 +367,7 @@ const SettingsModal = ({ isOpen, onClose }) => {
       model: chosenModel,
     });
     setSettings(cleanSettings);
+    if (onSave) onSave(cleanSettings);
     setSaveStatus("Settings saved successfully!");
     showToast("AI model preference updated.", "success");
     setTimeout(() => {

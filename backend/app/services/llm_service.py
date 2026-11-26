@@ -698,12 +698,11 @@ def resolve_provider_and_model(
         raise ValueError(f"Unsupported LLM provider: {selected_provider}")
 
     allowed_models = allowed[selected_provider]
-    if model is not None:
+    if selected_provider == "local":
+        selected_model = "local"
+    elif model is not None:
         selected_model = model.strip()
-        if selected_provider == "local":
-            if selected_model != "local":
-                raise ValueError("Local provider only supports 'local' model.")
-        elif not _SAFE_MODEL_NAME_RE.fullmatch(selected_model):
+        if not _SAFE_MODEL_NAME_RE.fullmatch(selected_model):
             raise ValueError(f"Invalid model name format: '{selected_model}'.")
     elif selected_provider == "ollama":
         selected_model = settings.OLLAMA_MODEL

@@ -268,7 +268,14 @@ def create_app() -> FastAPI:
         allow_origins=settings.FRONTEND_ORIGINS,
         allow_credentials=not has_wildcard_origin,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "X-Requested-With",
+            "Accept",
+            "Origin",
+            "X-Request-ID",
+        ],
     )
     application.add_middleware(BodySizeLimitMiddleware, max_body_bytes=max_body_bytes)
     application.add_middleware(SecurityHeadersMiddleware, is_production=is_prod)

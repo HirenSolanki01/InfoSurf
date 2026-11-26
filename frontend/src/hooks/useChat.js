@@ -111,7 +111,17 @@ export function useChat(workspaceId, token) {
 
         const contentType = res.headers.get("content-type") || "";
         if (!contentType.includes("text/event-stream") || !res.body) {
-          const responseData = await res.json();
+          const responseData = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            removePlaceholder();
+            const msg = getSafeErrorMessage(
+              res.status,
+              responseData?.detail,
+              "Error communicating with knowledge engine.",
+            );
+            showToast(msg, "error");
+            return false;
+          }
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantMsgId

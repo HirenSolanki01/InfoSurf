@@ -14,11 +14,9 @@ export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const apiOrigin = extractOrigin(env.VITE_API_URL);
 
-  const connectSources = ["'self'"];
+  const connectSources = ["'self'", "http://localhost:8000", "http://127.0.0.1:8000"];
   if (apiOrigin) {
     connectSources.push(apiOrigin);
-  } else if (command === "serve") {
-    connectSources.push("http://localhost:8000");
   }
   if (command === "serve") {
     connectSources.push("ws://localhost:*", "ws://127.0.0.1:*");

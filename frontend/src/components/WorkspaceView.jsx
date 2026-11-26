@@ -257,13 +257,14 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
     }
   };
 
-  const currentSettings = getSavedSettings();
+  const [currentSettings, setCurrentSettings] = useState(getSavedSettings);
   const providerLabel =
     {
       local: "Offline Extractive Mode",
       ollama: `Ollama (${currentSettings.model})`,
       gemini: `Gemini (${currentSettings.model})`,
       openai: `OpenAI (${currentSettings.model})`,
+      groq: `Groq (${currentSettings.model})`,
     }[currentSettings.provider] || "Offline Extractive Mode";
 
   const filteredDocs = documents.filter((doc) => {
@@ -471,7 +472,14 @@ const WorkspaceView = ({ onBackToHome, initialPrompt = "" }) => {
         />
       </div>
 
-      <SettingsModal isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} />
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => {
+          setIsSettingsOpen(false);
+          setCurrentSettings(getSavedSettings());
+        }}
+        onSave={(nextSettings) => setCurrentSettings(nextSettings)}
+      />
 
       <CreateWorkspaceModal
         isOpen={isCreateWsOpen}
