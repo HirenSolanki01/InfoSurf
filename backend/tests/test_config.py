@@ -79,3 +79,33 @@ def test_production_requires_https_qdrant_and_explicit_cors() -> None:
     )
     assert cfg.FRONTEND_ORIGINS == ["https://app.example.com", "https://admin.example.com"]
     assert cfg.ALLOWED_HOSTS == ["api.example.com"]
+
+
+def test_inline_comment_qdrant_url_and_optional_keys_normalize_to_none() -> None:
+    cfg = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        ENVIRONMENT="development",
+        SECRET_KEY=STRONG_KEY,  # type: ignore[arg-type]
+        QDRANT_URL="  # e.g. https://xxxx.region.cloud.qdrant.io:6333",
+        QDRANT_API_KEY="  # optional",  # type: ignore[arg-type]
+        GEMINI_API_KEY="",  # type: ignore[arg-type]
+    )
+    assert cfg.QDRANT_URL is None
+    assert cfg.QDRANT_API_KEY is None
+    assert cfg.GEMINI_API_KEY is None
+
+    with pytest.raises(ValidationError):
+        Settings(  # type: ignore[call-arg]
+            _env_file=None,
+            ENVIRONMENT="development",
+            SECRET_KEY=STRONG_KEY,  # type: ignore[arg-type]
+            QDRANT_URL="https://xxxx.region.cloud.qdrant.io:6333",
+        )
+
+    with pytest.raises(ValidationError):
+        Settings(  # type: ignore[call-arg]
+            _env_file=None,
+            ENVIRONMENT="development",
+            SECRET_KEY=STRONG_KEY,  # type: ignore[arg-type]
+            QDRANT_URL="not-a-valid-url",
+        )

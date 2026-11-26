@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to InfoSurf are documented in this file.
+
+## [1.0.0-hardened] - 2026-11-12
+
+### Security & Architecture Hardening (Phases 0–7)
+- **Phase 0 – Repo Hygiene & Secret Safety:** Added root `.gitignore`, MIT `LICENSE`, `.env.example` templates, pinned `requirements.txt` and `requirements-dev.txt`, consolidated working directory under `backend/`, and removed tracked `.db`/vector artifacts from Git index.
+- **Phase 1 – Config, Auth & Crypto:** Replaced hand-rolled config with validated `pydantic-settings` (`SecretStr`, minimum 32-char `SECRET_KEY`, production fail-fast guards); migrated password hashing to Argon2id (`argon2-cffi`) with transparent legacy PBKDF2 upgrade; added timing-safe login, 5-attempt lockout, 15-min JWTs with `iss`/`aud`/`jti`, rotating HttpOnly refresh cookies with reuse revocation and CSRF checks, `slowapi` rate limiting, CORS/TrustedHost/CSP/HSTS/body-limit/X-Request-ID middleware, and safe global error handling.
+- **Phase 2 – Qdrant Cloud Migration:** Migrated vector store to Qdrant Cloud (`QDRANT_URL` + `QDRANT_API_KEY`) with development-only local fallback, dimension verification, payload schema indexes, deterministic UUIDv5 point IDs, `SHA-256` deduplication, batch upserts with `tenacity` retries, mandatory multi-tenant filters, score thresholds, PDF page metadata, and `scripts/reindex_to_qdrant_cloud.py`.
+- **Phase 3 – Ingestion & SSRF Safety:** Added `app/services/safe_http.py` (IP pinning, private/metadata/loopback blocking, redirect re-validation, byte caps), strict PDF magic-byte/page/timeout/size enforcement, GitHub ZIP traversal/symlink/zip-bomb protections, secret redaction and `.env` exclusion, YouTube fallback handling, Ollama SSRF allowlisting, and asynchronous background ingestion with `processing`/`ready`/`failed` status and `/retry`.
+- **Phase 4 – LLM & Prompt Security:** Moved LLM keys strictly server-side, added `/api/settings/providers`, removed client `apiKey`/`ollamaUrl` inputs, added Gemini `x-goog-api-key` header auth, escaped untrusted prompt context delimiters, post-validated citations, added conversational query rewriting + token budgets + optional reranker, and added `/query/stream` SSE streaming.
+- **Phase 5 – Database & Migrations:** Configured SQLite `PRAGMA foreign_keys=ON` and PostgreSQL connection pooling; added Alembic migrations, `(user_id, name)` uniqueness and `updated_at` timestamps, paginated `/documents` and `/history`, and `DELETE /api/auth/me` with Qdrant vector purge.
+- **Phase 6 – Frontend Hardening & Refactor:** Replaced `localStorage` JWTs with memory-only access tokens and automatic HttpOnly cookie refresh; sanitized Markdown with `react-markdown` + `rehype-sanitize`; split `WorkspaceView` into hooks and modular components; added accessible modals/toasts, strict CSP `<meta>` injection, Prettier, and Vitest + React Testing Library security tests.
+- **Phase 7 – Tests, CI/CD, Docker & Docs:** Added comprehensive cross-user IDOR tests, multi-stage non-root Dockerfiles and Compose configs (`postgres`, `backend`, `frontend`, optional `local-qdrant`), GitHub Actions CI (backend lint/mypy/pytest >=80%/pip-audit, frontend lint/test/build/npm-audit, Gitleaks, CodeQL, Docker build), Dependabot, pre-commit hooks, `README.md`, `SECURITY.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`, and `HARDENING_REPORT.md`.
+

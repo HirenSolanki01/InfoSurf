@@ -259,3 +259,32 @@ class ProvidersResponse(BaseModel):
 
     default_provider: str
     providers: dict[str, list[str]]
+    server_configured: dict[str, bool] = Field(default_factory=dict)
+    user_keys: dict[str, str] = Field(default_factory=dict)
+
+
+class UserApiKeyUpdate(BaseModel):
+    """Validated request body for storing a per-user encrypted remote LLM API key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["gemini", "openai", "groq"]
+    api_key: str = Field(..., min_length=10, max_length=512)
+
+    @field_validator("api_key")
+    @classmethod
+    def sanitize_api_key(cls, value: str) -> str:
+        cleaned = _CONTROL_CHARS_ALL_RE.sub("", value).strip()
+        if len(cleaned) < 10:
+            raise ValueError("API key must be at least 10 characters.")
+        if any(ch.isspace() for ch in cleaned):
+            raise ValueError("API key must not contain whitespace.")
+        return cleaned
+
+
+class UserApiKeyStatusResponse(BaseModel):
+    """Safe confirmation after storing or deleting a per-user LLM API key."""
+
+    provider: Literal["gemini", "openai", "groq"]
+    configured: bool
+    key_hint: str | None = None

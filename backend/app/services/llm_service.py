@@ -433,12 +433,18 @@ class GeminiProvider(LLMProvider):
 
     provider_name = "gemini"
 
-    @staticmethod
-    def _api_key() -> str:
-        key = settings.GEMINI_API_KEY.get_secret_value().strip() if settings.GEMINI_API_KEY else ""
+    def __init__(self, api_key: str | None = None) -> None:
+        self._override_api_key = api_key.strip() if api_key else None
+
+    def _api_key(self) -> str:
+        key = self._override_api_key or (
+            settings.GEMINI_API_KEY.get_secret_value().strip() if settings.GEMINI_API_KEY else ""
+        )
         if not key:
-            logger.error("GEMINI_API_KEY is not configured on the server")
-            raise LLMProviderError("The selected AI provider is not configured on the server.")
+            logger.error("GEMINI_API_KEY is not configured for user or server")
+            raise LLMProviderError(
+                "Gemini API key is not configured. Add your API key in AI Model Settings."
+            )
         return key
 
     @staticmethod
@@ -527,16 +533,22 @@ class GeminiProvider(LLMProvider):
 
 
 class OpenAIProvider(LLMProvider):
-    """OpenAI Chat Completions provider using server-side OPENAI_API_KEY."""
+    """OpenAI Chat Completions provider using user or server-side OPENAI_API_KEY."""
 
     provider_name = "openai"
 
-    @staticmethod
-    def _api_key() -> str:
-        key = settings.OPENAI_API_KEY.get_secret_value().strip() if settings.OPENAI_API_KEY else ""
+    def __init__(self, api_key: str | None = None) -> None:
+        self._override_api_key = api_key.strip() if api_key else None
+
+    def _api_key(self) -> str:
+        key = self._override_api_key or (
+            settings.OPENAI_API_KEY.get_secret_value().strip() if settings.OPENAI_API_KEY else ""
+        )
         if not key:
-            logger.error("OPENAI_API_KEY is not configured on the server")
-            raise LLMProviderError("The selected AI provider is not configured on the server.")
+            logger.error("OPENAI_API_KEY is not configured for user or server")
+            raise LLMProviderError(
+                "OpenAI API key is not configured. Add your API key in AI Model Settings."
+            )
         return key
 
     def generate(self, messages: list[dict[str, str]], model: str) -> str:
@@ -596,11 +608,90 @@ class OpenAIProvider(LLMProvider):
             raise LLMProviderError("The selected AI provider is currently unavailable.") from exc
 
 
+_SAFE_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$")
+
+
+class GroqProvider(LLMProvider):
+    """Groq high-speed inference provider using user or server-side GROQ_API_KEY."""
+
+    provider_name = "groq"
+
+    def __init__(self, api_key: str | None = None) -> None:
+        self._override_api_key = api_key.strip() if api_key else None
+
+    def _api_key(self) -> str:
+        key = self._override_api_key or (
+            settings.GROQ_API_KEY.get_secret_value().strip() if settings.GROQ_API_KEY else ""
+        )
+        if not key:
+            logger.error("GROQ_API_KEY is not configured for user or server")
+            raise LLMProviderError(
+                "Groq API key is not configured. Add your API key in AI Model Settings."
+            )
+        return key
+
+    def generate(self, messages: list[dict[str, str]], model: str) -> str:
+        key = self._api_key()
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {key}"}
+        payload: dict[str, Any] = {"model": model, "messages": messages}
+        try:
+            res = requests.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=settings.LLM_TIMEOUT_SECONDS,
+            )
+            if res.status_code != 200:
+                logger.error("Groq API returned HTTP %s", res.status_code)
+                raise LLMProviderError("The selected AI provider is currently unavailable.")
+            data = res.json()
+            return str(data["choices"][0]["message"]["content"])
+        except LLMProviderError:
+            raise
+        except Exception as exc:
+            logger.exception("Groq generation failed")
+            raise LLMProviderError("The selected AI provider is currently unavailable.") from exc
+
+    def stream(self, messages: list[dict[str, str]], model: str) -> Iterator[str]:
+        key = self._api_key()
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {key}"}
+        payload: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
+        try:
+            res = requests.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=settings.LLM_TIMEOUT_SECONDS,
+                stream=True,
+            )
+            if res.status_code != 200:
+                res.close()
+                logger.error("Groq streaming returned HTTP %s", res.status_code)
+                raise LLMProviderError("The selected AI provider is currently unavailable.")
+            try:
+                for event_data in _iter_sse_json_events(res):
+                    choices = event_data.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    delta = choices[0].get("delta", {})
+                    if isinstance(delta, dict) and delta.get("content"):
+                        yield str(delta["content"])
+            finally:
+                res.close()
+        except LLMProviderError:
+            raise
+        except Exception as exc:
+            logger.exception("Groq streaming failed")
+            raise LLMProviderError("The selected AI provider is currently unavailable.") from exc
+
+
 def resolve_provider_and_model(
     provider: str | None = None,
     model: str | None = None,
 ) -> tuple[str, str]:
-    """Validate requested provider/model against the server-side allowlist."""
+    """Validate requested provider and model (allowing allowlisted or sanitized custom models)."""
     allowed = settings.get_allowed_models()
     selected_provider = (provider or settings.LLM_PROVIDER).strip().lower()
     if selected_provider not in allowed:
@@ -609,14 +700,19 @@ def resolve_provider_and_model(
     allowed_models = allowed[selected_provider]
     if model is not None:
         selected_model = model.strip()
-        if selected_model not in allowed_models:
-            raise ValueError(f"Model '{selected_model}' is not allowlisted for {selected_provider}.")
+        if selected_provider == "local":
+            if selected_model != "local":
+                raise ValueError("Local provider only supports 'local' model.")
+        elif not _SAFE_MODEL_NAME_RE.fullmatch(selected_model):
+            raise ValueError(f"Invalid model name format: '{selected_model}'.")
     elif selected_provider == "ollama":
         selected_model = settings.OLLAMA_MODEL
     elif selected_provider == "gemini":
         selected_model = settings.GEMINI_MODEL
     elif selected_provider == "openai":
         selected_model = settings.OPENAI_MODEL
+    elif selected_provider == "groq":
+        selected_model = settings.GROQ_MODEL
     else:
         selected_model = allowed_models[0]
 
@@ -628,18 +724,24 @@ def get_llm_provider(
     *,
     query: str = "",
     included_chunks: list[dict[str, Any]] | None = None,
+    api_key: str | None = None,
 ) -> LLMProvider:
     """Instantiate the concrete LLMProvider for a validated provider identifier."""
     if provider_name == "ollama":
         return OllamaProvider()
     if provider_name == "gemini":
-        return GeminiProvider()
+        return GeminiProvider(api_key=api_key)
     if provider_name == "openai":
-        return OpenAIProvider()
+        return OpenAIProvider(api_key=api_key)
+    if provider_name == "groq":
+        return GroqProvider(api_key=api_key)
     return LocalExtractiveProvider(query=query, included_chunks=included_chunks or [])
 
 
-def _has_configured_remote_credentials(provider_name: str) -> bool:
+def _has_configured_remote_credentials(
+    provider_name: str,
+    api_key: str | None = None,
+) -> bool:
     """Return True if a remote provider appears configured without invoking external calls."""
     if provider_name == "ollama":
         try:
@@ -647,10 +749,14 @@ def _has_configured_remote_credentials(provider_name: str) -> bool:
             return True
         except ValueError:
             return False
+    if api_key and api_key.strip() and provider_name in {"gemini", "openai", "groq"}:
+        return True
     if provider_name == "gemini":
         return bool(settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.get_secret_value().strip())
     if provider_name == "openai":
         return bool(settings.OPENAI_API_KEY and settings.OPENAI_API_KEY.get_secret_value().strip())
+    if provider_name == "groq":
+        return bool(settings.GROQ_API_KEY and settings.GROQ_API_KEY.get_secret_value().strip())
     return False
 
 
@@ -659,6 +765,7 @@ def rewrite_followup_query(
     history: list[dict[str, str]] | None = None,
     provider: str | None = None,
     model: str | None = None,
+    api_key: str | None = None,
 ) -> str:
     """Rewrite a follow-up question into a standalone search query using recent history."""
     cleaned_query = query.strip()
@@ -667,7 +774,9 @@ def rewrite_followup_query(
         return cleaned_query
 
     selected_provider, selected_model = resolve_provider_and_model(provider, model)
-    if selected_provider != "local" and _has_configured_remote_credentials(selected_provider):
+    if selected_provider != "local" and _has_configured_remote_credentials(
+        selected_provider, api_key=api_key
+    ):
         history_lines = "\n".join(
             f"{m['role'].upper()}: {m['content']}" for m in formatted_history[-6:]
         )
@@ -683,7 +792,7 @@ def rewrite_followup_query(
             },
         ]
         try:
-            llm = get_llm_provider(selected_provider)
+            llm = get_llm_provider(selected_provider, api_key=api_key)
             rewritten = llm.generate(rewrite_messages, selected_model).strip()
             rewritten = _CONTROL_CHARS_RE.sub("", rewritten).strip().strip('"').strip("'")
             if 2 <= len(rewritten) <= 500:
@@ -765,6 +874,7 @@ def generate_answer(
     model: str | None = None,
     has_documents: bool = False,
     history: list[dict[str, str]] | None = None,
+    api_key: str | None = None,
 ) -> dict[str, Any]:
     """Orchestrate RAG generation using structured messages, delimiter isolation, and citation checks."""
     prepared = _prepare_rag_run(
@@ -788,6 +898,7 @@ def generate_answer(
         prepared["provider_used"],
         query=query,
         included_chunks=prepared["included_chunks"],
+        api_key=api_key,
     )
     raw_answer = llm.generate(prepared["messages"], prepared["model_used"])
     cleaned_answer, validated_citations = validate_citations(raw_answer, prepared["citations"])
@@ -808,6 +919,7 @@ def stream_answer(
     model: str | None = None,
     has_documents: bool = False,
     history: list[dict[str, str]] | None = None,
+    api_key: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield streaming RAG generation events ending with a post-validated 'done' payload."""
     prepared = _prepare_rag_run(
@@ -842,6 +954,7 @@ def stream_answer(
         prepared["provider_used"],
         query=query,
         included_chunks=prepared["included_chunks"],
+        api_key=api_key,
     )
     chunks_buffer: list[str] = []
     for token in llm.stream(prepared["messages"], prepared["model_used"]):

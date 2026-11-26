@@ -1,0 +1,46 @@
+# InfoSurf Security Hardening Report
+
+## Executive Summary
+
+InfoSurf underwent a 7-phase security and production-readiness hardening effort covering secrets management, authentication and session lifecycle, Qdrant Cloud multi-tenant isolation, SSRF and document-ingestion defenses, LLM orchestration security, relational database migrations, frontend XSS/CSRF/CSP hardening, containerization, and automated CI security gates.
+
+---
+
+## Remediated Vulnerabilities & Engineering Fixes
+
+| ID | Description | Severity | Files Changed | Verification Test(s) |
+| --- | --- | --- | --- | --- |
+| **INF-001** | Tracked database/vector artifacts (`database.db`, `vector_store/`) and missing `.gitignore` risked leaking local data/secrets. | High | `.gitignore`, `backend/.env.example`, `frontend/.env.example`, `.env.example` | `git status` / CI `gitleaks` |
+| **INF-002** | Hardcoded fallback `SECRET_KEY` and weak env parsing allowed insecure startup and `.env` inline-comment `VECTOR_STORE_UNAVAILABLE` errors. | Critical | `backend/app/config.py`, `backend/.env.example` | `test_missing_secret_key_refuses_to_start`, `test_weak_or_placeholder_secret_key_rejected`, `test_production_requires_https_qdrant_and_explicit_cors`, `test_inline_comment_qdrant_url_and_optional_keys_normalize_to_none` |
+| **INF-003** | Legacy PBKDF2 password hashing without timing-safe unknown-email checks or account lockout. | High | `backend/app/security.py`, `backend/app/routers/auth.py`, `backend/app/models.py` | `test_argon2id_hashing_and_legacy_upgrade_on_login`, `test_signup_password_policy_and_no_email_enumeration`, `test_account_lockout_after_five_failed_logins` |
+| **INF-004** | Long-lived JWTs without `iss`/`aud`/`jti` claims, missing refresh token rotation/revocation, and lack of auth/API rate limiting. | High | `backend/app/security.py`, `backend/app/routers/auth.py`, `backend/app/limiter.py` | `test_jwt_claims_and_rejection_of_forged_and_alg_none_tokens`, `test_refresh_rotation_csrf_reuse_detection_and_logout`, `test_change_password_revokes_refresh_tokens`, `test_login_rate_limiting_returns_429_with_retry_after`, `test_signup_rate_limit_returns_429` |
+| **INF-005** | Permissive CORS, missing security headers / trusted hosts / body-size cap, Swagger exposed in prod, and raw exception strings (`str(e)`) returned to clients. | High | `backend/app/main.py`, `backend/app/routers/chat.py`, `backend/app/services/llm_service.py` | `test_security_headers_and_request_id_present`, `test_trusted_host_and_cors_policies`, `test_body_size_limit_returns_413`, `test_readiness_endpoint_handles_qdrant_failure_without_leaking_error`, `test_global_exception_handler_hides_stack_trace` |
+| **INF-006** | Local file-only Qdrant lacked Qdrant Cloud support, payload tenant indexes, dimension checks, retries, and cleanup on deletion. | High | `backend/app/services/rag_service.py`, `backend/scripts/reindex_to_qdrant_cloud.py` | `test_qdrant_client_cloud_config_dev_fallback_and_prod_fail_fast`, `test_collection_bootstrap_creates_indexes_and_rejects_dim_mismatch`, `test_batching_64_wait_true_and_tenacity_retry_to_503`, `test_workspace_delete_cleans_vectors_and_failed_ingestion_cleans_partial_vectors`, `test_cleanup_stuck_processing_documents` |
+| **INF-007** | Cross-tenant IDOR risks in workspace/document routes and vector retrieval without mandatory `user_id` + `workspace_id` filters. | Critical | `backend/app/routers/workspaces.py`, `backend/app/routers/chat.py`, `backend/app/services/rag_service.py` | `test_idor_user_b_cannot_access_or_mutate_any_user_a_resource`, `test_multi_tenant_isolation_user_a_cannot_retrieve_user_b_chunks`, `test_document_response_omits_content_text_and_content_endpoint_is_owner_only` |
+| **INF-008** | Unbounded outbound fetches vulnerable to SSRF (`169.254.169.254`, loopback, DNS rebinding, internal redirects, obfuscated IPs). | Critical | `backend/app/services/safe_http.py`, `backend/app/services/document_parser.py` | `test_ssrf_blocks_internal_metadata_schemes_ports_creds_and_obfuscated_ips`, `test_add_link_rejects_ssrf_synchronously_with_400`, `test_ssrf_dns_rebinding_pins_resolved_ip_and_blocks_internal_redirect`, `test_safe_http_stream_limit_content_type_and_ssl_errors` |
+| **INF-009** | Missing PDF magic-byte/page/timeout guards, GitHub ZIP path-traversal/symlink/zip-bomb risks, and unredacted `.env`/secrets in indexed files. | High | `backend/app/services/document_parser.py`, `backend/app/services/ingestion_service.py`, `backend/app/services/secret_scanner.py` | `test_pdf_validation_magic_bytes_encrypted_pages_timeout_and_sanitization`, `test_github_zip_blocks_traversal_symlinks_zip_bomb_and_env_deny_list`, `test_secret_scanner_redacts_secrets_before_indexing` |
+| **INF-010** | Client-supplied LLM `apiKey` / `ollamaUrl` in `ChatQuery`, Gemini API key in URL query string, prompt-injection exposure, unvalidated citations, and lack of self-service Groq/BYOK key & model management. | High | `backend/app/schemas.py`, `backend/app/routers/settings.py`, `backend/app/services/llm_service.py`, `backend/app/routers/chat.py`, `backend/app/security.py`, `backend/app/models.py`, `frontend/src/components/SettingsModal.jsx` | `test_chat_query_rejects_model_settings_and_disallowed_models`, `test_user_api_keys_encrypted_isolated_and_used_per_user`, `test_groq_provider_and_custom_model_resolution`, `test_gemini_uses_header_not_query_param_and_separates_system_message`, `test_prompt_injection_delimiter_escaping_and_citation_post_validation`, `test_streaming_endpoint_yields_tokens_post_validates_citations_and_persists_history` |
+| **INF-011** | Runtime `Base.metadata.create_all()`, missing SQLite FK enforcement, missing uniqueness constraints, unpaginated list endpoints, and leftover vectors on account deletion. | Medium | `backend/app/database.py`, `backend/app/models.py`, `backend/alembic/*`, `backend/app/routers/auth.py` | `test_alembic_upgrade_head_and_downgrade_base_with_indexes_and_constraints`, `test_database_engine_sqlite_pragma_postgres_pooling_and_no_runtime_create_all`, `test_workspace_unique_constraint_enforced_at_db_and_race_handled`, `test_documents_and_chat_history_pagination_with_max_limit_100`, `test_delete_account_removes_sql_data_and_all_user_vectors` |
+| **INF-012** | JWTs and LLM keys stored in `localStorage`, hardcoded API URL, raw markdown/link XSS risks, and missing CSP. | High | `frontend/src/services/api.js`, `frontend/src/context/AuthContext.jsx`, `frontend/src/components/SettingsModal.jsx`, `frontend/src/components/workspace/MessageBubble.jsx`, `frontend/index.html`, `frontend/vite.config.js`, `frontend/nginx.conf` | `frontend/src/test/auth.test.jsx`, `frontend/src/test/upload.test.jsx`, `frontend/src/test/chat.test.jsx` |
+| **INF-013** | Missing non-root container hardening, exposed DB ports, and missing automated CI/SAST/secret-scanning checks. | Medium | `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `.pre-commit-config.yaml` | CI workflow jobs (`backend`, `frontend`, `secret-scan`, `codeql`, `docker`) |
+
+---
+
+## Remaining Risks & Operational Considerations
+
+1. **In-Memory Rate Limiter:** `slowapi` uses in-process memory by default. Horizontal scaling with multiple backend replicas requires configuring a shared Redis backend (`STORAGE_URI`) or gateway-level rate limiting.
+2. **In-Process Background Ingestion:** Document parsing and Qdrant upserts execute inside FastAPI `BackgroundTasks`. Under heavy concurrency or multi-worker deployments, migrate background tasks to a durable queue (ARQ/Celery + Redis).
+3. **DNS Rebinding Window:** `safe_http.py` validates DNS resolution, pins the resolved IP on connection, and re-validates every manual redirect hop, though direct `httpx`/OS-level socket hooks for custom TLS SNI across multi-CDN hosts should be periodically tested alongside upstream library upgrades.
+4. **Static CSS Inline Styles in React UI:** CSP currently uses `style-src 'self' 'unsafe-inline'` for Vite CSS/Lucide compatibility while keeping `script-src 'self'` strict without `'unsafe-inline'`.
+
+---
+
+## Manual Post-Deploy Checklist
+
+- [ ] **Rotate all previously used secrets:** Generate a fresh `SECRET_KEY` (`python -c "import secrets; print(secrets.token_urlsafe(64))"`) and rotate `QDRANT_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, and PostgreSQL credentials.
+- [ ] **Verify production `.env`:** Set `ENVIRONMENT=production`, explicit HTTPS `FRONTEND_ORIGINS`, explicit `ALLOWED_HOSTS`, `DATABASE_URL=postgresql+psycopg://...`, and HTTPS `QDRANT_URL`.
+- [ ] **Lock down Qdrant Cloud:** Scope the production `QDRANT_API_KEY` solely to the target cluster/collection and enable Qdrant Cloud IP allow-listing for your backend egress IPs.
+- [ ] **Run migrations & re-index:** Execute `alembic upgrade head` against production PostgreSQL, and run `python scripts/reindex_to_qdrant_cloud.py` if migrating legacy SQL documents.
+- [ ] **Terminate TLS / HTTPS:** Place Nginx/Cloudflare/ALB TLS termination in front of both frontend and backend so HSTS (`Strict-Transport-Security`) and `Secure` refresh cookies operate over HTTPS only.
+- [ ] **Enable automated backups:** Configure scheduled snapshots for PostgreSQL and Qdrant Cloud collections, and test restore procedures periodically.
+

@@ -34,6 +34,9 @@ class User(Base):
     refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
         "RefreshToken", back_populates="user", cascade="all, delete-orphan"
     )
+    llm_keys: Mapped[list["UserLLMKey"]] = relationship(
+        "UserLLMKey", back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class RefreshToken(Base):
@@ -131,3 +134,28 @@ class ChatMessage(Base):
     )
 
     workspace: Mapped["Workspace"] = relationship("Workspace", back_populates="chat_messages")
+
+
+class UserLLMKey(Base):
+    """Per-user encrypted API key stored server-side for remote LLM providers."""
+
+    __tablename__ = "user_llm_keys"
+    __table_args__ = (
+        UniqueConstraint("user_id", "provider", name="uq_user_llm_keys_user_provider"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    encrypted_api_key: Mapped[str] = mapped_column(Text, nullable=False)
+    key_hint: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    user: Mapped["User"] = relationship("User", back_populates="llm_keys")

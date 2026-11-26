@@ -5,7 +5,7 @@ from pytest import MonkeyPatch
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Document, User, Workspace
+from app.models import Document, User, UserLLMKey, Workspace
 from app.routers import chat as chat_router
 from app.services import llm_service, rag_service
 
@@ -174,11 +174,11 @@ def test_chat_query_rejects_model_settings_and_disallowed_models(
     )
     assert rejected.status_code == 422
 
-    # Disallowed model name must be rejected
+    # Malformed model name must be rejected
     bad_model = client.post(
         f"/api/chat/{ws_id}/query",
         headers={"Authorization": auth_header},
-        json={"message": "Hi", "provider": "openai", "model": "evil-custom-model"},
+        json={"message": "Hi", "provider": "openai", "model": "invalid model; bad$chars"},
     )
     assert bad_model.status_code == 400
 
@@ -189,6 +189,7 @@ def test_chat_query_rejects_model_settings_and_disallowed_models(
     )
     assert providers_res.status_code == 200
     assert "local" in providers_res.json()["providers"]
+    assert "groq" in providers_res.json()["providers"]
 
     # LLM failure does not leak raw exception details
     monkeypatch.setattr(
@@ -248,4 +249,135 @@ def test_chat_query_rate_limit_returns_429(
     )
     assert limited.status_code == 429
     assert "Retry-After" in limited.headers
+
+
+def test_user_api_keys_encrypted_isolated_and_used_per_user(
+    client: TestClient, db_session: Session, monkeypatch: MonkeyPatch
+) -> None:
+    alice_header = _auth_header_for(client, "byok-alice@example.com")
+    bob_header = _auth_header_for(client, "byok-bob@example.com")
+
+    raw_secret = "AIzaUserAliceSecretKey9876"
+    save_res = client.put(
+        "/api/settings/api-keys",
+        headers={"Authorization": alice_header},
+        json={"provider": "gemini", "api_key": raw_secret},
+    )
+    assert save_res.status_code == 200
+    assert save_res.json() == {
+        "provider": "gemini",
+        "configured": True,
+        "key_hint": "••••9876",
+    }
+    assert raw_secret not in save_res.text
+
+    # Database row stores encrypted ciphertext, never raw secret
+    stored = db_session.query(UserLLMKey).filter(UserLLMKey.provider == "gemini").first()
+    assert stored is not None
+    assert raw_secret not in stored.encrypted_api_key
+    assert stored.key_hint == "••••9876"
+
+    # Unsupported provider rejected, short key rejected, whitespace rejected
+    bad_provider = client.put(
+        "/api/settings/api-keys",
+        headers={"Authorization": alice_header},
+        json={"provider": "ollama", "api_key": "not-supported-for-byok"},
+    )
+    assert bad_provider.status_code == 422
+
+    short_key = client.put(
+        "/api/settings/api-keys",
+        headers={"Authorization": alice_header},
+        json={"provider": "groq", "api_key": "short"},
+    )
+    assert short_key.status_code == 422
+
+    space_key = client.put(
+        "/api/settings/api-keys",
+        headers={"Authorization": alice_header},
+        json={"provider": "groq", "api_key": "key with spaces 123456789"},
+    )
+    assert space_key.status_code == 422
+
+    # Corrupted encrypted secret in DB returns None safely
+    from app.routers.settings import resolve_user_api_key
+    stored.encrypted_api_key = "v1:corrupted-base64"
+    db_session.commit()
+    assert resolve_user_api_key(db_session, stored.user_id, "gemini") is None
+    assert resolve_user_api_key(db_session, stored.user_id, "unknown") is None
+    # Restore valid ciphertext
+    from app.security import encrypt_user_secret
+    stored.encrypted_api_key = encrypt_user_secret(raw_secret)
+    db_session.commit()
+
+    # Alice sees only her masked key hint; Bob cannot see Alice's key
+    alice_prov = client.get("/api/settings/providers", headers={"Authorization": alice_header})
+    bob_prov = client.get("/api/settings/providers", headers={"Authorization": bob_header})
+    assert alice_prov.status_code == 200
+    assert bob_prov.status_code == 200
+    assert alice_prov.json()["user_keys"] == {"gemini": "••••9876"}
+    assert raw_secret not in alice_prov.text
+    assert bob_prov.json()["user_keys"] == {}
+
+    # Alice's chat query uses her decrypted key in Gemini x-goog-api-key header
+    ws_id = client.post(
+        "/api/workspaces",
+        headers={"Authorization": alice_header},
+        json={"name": "ByokWS"},
+    ).json()["id"]
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", None)
+    monkeypatch.setattr(
+        chat_router,
+        "search_workspace",
+        lambda *_args, **_kwargs: [
+            {
+                "doc_id": 1,
+                "doc_name": "notes.txt",
+                "source_type": "text",
+                "source_url": None,
+                "text": "InfoSurf supports encrypted BYOK keys.",
+            }
+        ],
+    )
+
+    seen_headers: dict[str, str] = {}
+
+    class _FakeResp:
+        status_code = 200
+
+        @staticmethod
+        def json() -> dict[str, object]:
+            return {
+                "candidates": [
+                    {"content": {"parts": [{"text": "Encrypted BYOK keys are supported [1]."}]}}
+                ]
+            }
+
+    def _fake_post(_url: str, *, headers: dict[str, str], **_kwargs: object) -> _FakeResp:
+        seen_headers.update(headers)
+        return _FakeResp()
+
+    monkeypatch.setattr(llm_service.requests, "post", _fake_post)
+
+    query_res = client.post(
+        f"/api/chat/{ws_id}/query",
+        headers={"Authorization": alice_header},
+        json={"message": "What does InfoSurf support?", "provider": "gemini", "model": "gemini-2.5-flash"},
+    )
+    assert query_res.status_code == 200
+    assert seen_headers.get("x-goog-api-key") == raw_secret
+    assert raw_secret not in query_res.text
+
+    # Delete removes Alice's stored key
+    del_res = client.delete(
+        "/api/settings/api-keys/gemini",
+        headers={"Authorization": alice_header},
+    )
+    assert del_res.status_code == 200
+    assert del_res.json() == {"provider": "gemini", "configured": False, "key_hint": None}
+    assert (
+        client.get("/api/settings/providers", headers={"Authorization": alice_header})
+        .json()["user_keys"]
+        == {}
+    )
 

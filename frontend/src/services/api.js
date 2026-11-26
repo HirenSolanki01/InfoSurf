@@ -76,12 +76,31 @@ export const apiFetch = async (path, options = {}, { skipAuthRetry = false } = {
     };
   };
 
-  let response = await fetch(url, buildInit());
+  let response;
+  try {
+    response = await fetch(url, buildInit());
+  } catch (err) {
+    if (err instanceof TypeError && err.message.toLowerCase().includes("fetch")) {
+      throw new Error(
+        "Could not connect to the server (Failed to fetch). Please ensure the backend is running on http://localhost:8000.",
+      );
+    }
+    throw err;
+  }
 
   if (response.status === 401 && !skipAuthRetry) {
     const refreshedToken = await refreshAccessToken();
     if (refreshedToken) {
-      response = await fetch(url, buildInit(refreshedToken));
+      try {
+        response = await fetch(url, buildInit(refreshedToken));
+      } catch (err) {
+        if (err instanceof TypeError && err.message.toLowerCase().includes("fetch")) {
+          throw new Error(
+            "Could not connect to the server (Failed to fetch). Please ensure the backend is running on http://localhost:8000.",
+          );
+        }
+        throw err;
+      }
     }
     if (response.status === 401) {
       setAccessToken(null);
@@ -108,18 +127,21 @@ export const parseJsonResponse = async (response) => {
   return payload;
 };
 
+const _jsonFetch = (method, path, payload, options = {}) =>
+  apiFetch(path, {
+    ...options,
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers || {}),
+    },
+    body: JSON.stringify(payload),
+  });
+
 export const apiClient = {
   get: (path, options = {}) => apiFetch(path, { ...options, method: "GET" }),
-  postJson: (path, payload, options = {}) =>
-    apiFetch(path, {
-      ...options,
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(options.headers || {}),
-      },
-      body: JSON.stringify(payload),
-    }),
+  postJson: (path, payload, options = {}) => _jsonFetch("POST", path, payload, options),
+  putJson: (path, payload, options = {}) => _jsonFetch("PUT", path, payload, options),
   postForm: (path, formData, options = {}) =>
     apiFetch(path, {
       ...options,

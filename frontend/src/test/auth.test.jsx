@@ -133,7 +133,7 @@ describe("Phase 6 Authentication & Settings Security", () => {
     expect(getAccessToken()).toBeNull();
   });
 
-  it("strips legacy apiKey/ollamaUrl from settings, uses server catalog, and supports Escape close", async () => {
+  it("strips legacy localStorage secrets, renders dark custom dropdown, manages encrypted user keys, and closes on Escape", async () => {
     localStorage.setItem(
       "infosurf_settings",
       JSON.stringify({
@@ -144,27 +144,57 @@ describe("Phase 6 Authentication & Settings Security", () => {
       }),
     );
 
-    vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
-      if (String(url).endsWith("/api/auth/refresh")) {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((url, options = {}) => {
+      const target = String(url);
+      if (target.endsWith("/api/auth/refresh")) {
         return Promise.resolve(
           new Response(JSON.stringify({ access_token: "tok-1" }), { status: 200 }),
         );
       }
-      if (String(url).endsWith("/api/auth/me")) {
+      if (target.endsWith("/api/auth/me")) {
         return Promise.resolve(
           new Response(JSON.stringify({ id: 1, email: "alice@example.com" }), {
             status: 200,
           }),
         );
       }
-      if (String(url).endsWith("/api/settings/providers")) {
+      if (target.endsWith("/api/settings/providers")) {
         return Promise.resolve(
           new Response(
             JSON.stringify({
+              default_provider: "local",
               providers: {
                 local: ["local"],
+                gemini: ["gemini-2.5-flash"],
                 openai: ["gpt-4o-mini"],
+                groq: ["llama-3.3-70b-versatile"],
               },
+              server_configured: { local: true, gemini: false, openai: false, groq: false },
+              user_keys: {},
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (target.endsWith("/api/settings/api-keys") && options.method === "PUT") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              provider: "openai",
+              configured: true,
+              key_hint: "••••9999",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (target.endsWith("/api/settings/api-keys/openai") && options.method === "DELETE") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              provider: "openai",
+              configured: false,
+              key_hint: null,
             }),
             { status: 200 },
           ),
@@ -184,13 +214,49 @@ describe("Phase 6 Authentication & Settings Security", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveAttribute("aria-modal", "true");
-    expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText(/sk-/i)).not.toBeInTheDocument();
 
     const stored = JSON.parse(localStorage.getItem("infosurf_settings"));
     expect(stored).toEqual({ provider: "openai", model: "gpt-4o-mini" });
     expect("apiKey" in stored).toBe(false);
     expect("ollamaUrl" in stored).toBe(false);
+
+    // Custom accessible dark listbox replaces OS-native <select>
+    const providerTrigger = await screen.findByRole("button", { name: /llm provider/i });
+    await waitFor(() => expect(providerTrigger).not.toBeDisabled());
+    fireEvent.click(providerTrigger);
+    expect(screen.getByRole("listbox", { name: /llm provider/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("option", { name: /google gemini/i }));
+    expect(screen.getByLabelText(/google gemini api key/i)).toBeInTheDocument();
+
+    fireEvent.click(providerTrigger);
+    fireEvent.click(screen.getByRole("option", { name: /^openai/i }));
+
+    // Saving encrypted key sends PUT /api/settings/api-keys and never touches localStorage
+    const keyInput = screen.getByLabelText(/openai api key/i);
+    fireEvent.change(keyInput, { target: { value: "sk-user-secret-9999" } });
+    fireEvent.click(screen.getByRole("button", { name: /save key/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/saved \(••••9999\)/i)).toBeInTheDocument();
+    });
+    expect(localStorage.getItem("infosurf_settings")).not.toContain("sk-user-secret-9999");
+
+    const putCall = fetchMock.mock.calls.find(
+      ([u, opts]) => String(u).endsWith("/api/settings/api-keys") && opts?.method === "PUT",
+    );
+    expect(putCall).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /remove key/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/no key configured/i)).toBeInTheDocument();
+    });
+
+    // Custom model input test
+    fireEvent.click(screen.getByRole("button", { name: /\+ enter custom model/i }));
+    const customInput = screen.getByPlaceholderText(/e\.g\. llama-3\.3-70b-versatile/i);
+    fireEvent.change(customInput, { target: { value: "custom-special-model-v2" } });
+    expect(customInput.value).toBe("custom-special-model-v2");
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);

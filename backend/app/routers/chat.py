@@ -24,6 +24,7 @@ from app.database import get_db
 from app.limiter import get_user_rate_limit_key, limiter
 from app.models import ChatMessage, Document, User, Workspace
 from app.routers.auth import get_current_user
+from app.routers.settings import resolve_user_api_key
 from app.schemas import (
     ChatMessageResponse,
     ChatQuery,
@@ -363,24 +364,26 @@ def _prepare_chat_turn(
     workspace_id: int,
     user_id: int,
     query_in: ChatQuery,
-) -> tuple[list[dict[str, str]], list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, str]], list[dict[str, Any]], bool, str | None]:
     """Validate ownership/provider, rewrite follow-up query, and retrieve relevant chunks."""
     verify_workspace_owner(workspace_id, user_id, db)
 
     try:
-        resolve_provider_and_model(query_in.provider, query_in.model)
+        selected_provider, _ = resolve_provider_and_model(query_in.provider, query_in.model)
     except ValueError as ve:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(ve),
         ) from ve
 
+    user_api_key = resolve_user_api_key(db, user_id, selected_provider)
     history = _load_recent_history(db, workspace_id)
     retrieval_query = rewrite_followup_query(
         query_in.message,
         history=history,
         provider=query_in.provider,
         model=query_in.model,
+        api_key=user_api_key,
     )
 
     try:
@@ -402,7 +405,7 @@ def _prepare_chat_turn(
         .first()
         is not None
     )
-    return history, search_results, has_documents
+    return history, search_results, has_documents, user_api_key
 
 
 @router.post("/{workspace_id}/query")
@@ -415,7 +418,7 @@ def chat_query(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Query indexed workspace documents and persist the Q&A turn."""
-    history, search_results, has_documents = _prepare_chat_turn(
+    history, search_results, has_documents, user_api_key = _prepare_chat_turn(
         db,
         workspace_id=workspace_id,
         user_id=current_user.id,
@@ -430,6 +433,7 @@ def chat_query(
             model=query_in.model,
             has_documents=has_documents,
             history=history,
+            api_key=user_api_key,
         )
     except LLMProviderError as exc:
         raise HTTPException(
@@ -472,7 +476,7 @@ def chat_query_stream(
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Stream RAG answer tokens via Server-Sent Events and persist completed turns."""
-    history, search_results, has_documents = _prepare_chat_turn(
+    history, search_results, has_documents, user_api_key = _prepare_chat_turn(
         db,
         workspace_id=workspace_id,
         user_id=current_user.id,
@@ -489,6 +493,7 @@ def chat_query_stream(
                 model=query_in.model,
                 has_documents=has_documents,
                 history=history,
+                api_key=user_api_key,
             ):
                 event_name = str(item.get("event") or "message")
                 payload = {k: v for k, v in item.items() if k != "event"}

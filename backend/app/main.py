@@ -267,7 +267,7 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.FRONTEND_ORIGINS,
         allow_credentials=not has_wildcard_origin,
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
     )
     application.add_middleware(BodySizeLimitMiddleware, max_body_bytes=max_body_bytes)

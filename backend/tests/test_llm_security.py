@@ -6,6 +6,7 @@ import json
 from collections.abc import Iterator
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from pytest import MonkeyPatch
@@ -378,4 +379,77 @@ def test_streaming_endpoint_yields_tokens_post_validates_citations_and_persists_
     history = history_res.json()
     assert len(history) == 2
     assert history[1]["content"] == done_payload["answer"]
+
+
+def test_groq_provider_and_custom_model_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify GroqProvider execution, streaming, override keys, and custom model resolution."""
+    # Custom model resolution
+    prov, model = llm_service.resolve_provider_and_model("groq", "llama-3.3-70b-versatile")
+    assert prov == "groq"
+    assert model == "llama-3.3-70b-versatile"
+
+    prov2, custom_model = llm_service.resolve_provider_and_model("groq", "deepseek-r1-distill-llama-70b")
+    assert prov2 == "groq"
+    assert custom_model == "deepseek-r1-distill-llama-70b"
+
+    with pytest.raises(ValueError, match="Invalid model name format"):
+        llm_service.resolve_provider_and_model("groq", "bad model; evil")
+
+    # Missing API key
+    monkeypatch.setattr(settings, "GROQ_API_KEY", None)
+    groq = llm_service.GroqProvider()
+    with pytest.raises(llm_service.LLMProviderError, match="Groq API key is not configured"):
+        groq.generate([{"role": "user", "content": "hi"}], "llama-3.3-70b-versatile")
+
+    # With user-provided override key
+    groq_user = llm_service.GroqProvider(api_key="gsk-user-key-123456789")
+    seen_headers: dict[str, str] = {}
+
+    class _FakeGroqResp:
+        status_code = 200
+
+        @staticmethod
+        def json() -> dict[str, Any]:
+            return {"choices": [{"message": {"content": "Fast Groq Answer [1]"}}]}
+
+    def _fake_groq_post(_url: str, *, headers: dict[str, str], **_kwargs: Any) -> _FakeGroqResp:
+        seen_headers.update(headers)
+        return _FakeGroqResp()
+
+    monkeypatch.setattr(llm_service.requests, "post", _fake_groq_post)
+    ans = groq_user.generate([{"role": "user", "content": "hi"}], "llama-3.3-70b-versatile")
+    assert ans == "Fast Groq Answer [1]"
+    assert seen_headers["Authorization"] == "Bearer gsk-user-key-123456789"
+
+    # Streaming
+    class _FakeGroqStreamResp:
+        status_code = 200
+
+        def iter_lines(self, decode_unicode: bool = True) -> Iterator[str]:
+            _ = decode_unicode
+            yield 'data: {"choices": [{"delta": {"content": "Groq "}}]}'
+            yield 'data: {"choices": [{"delta": {"content": "Stream"}}]}'
+            yield "data: [DONE]"
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(llm_service.requests, "post", lambda *_a, **_kw: _FakeGroqStreamResp())
+    streamed = list(groq_user.stream([{"role": "user", "content": "hi"}], "llama-3.3-70b-versatile"))
+    assert "".join(streamed) == "Groq Stream"
+
+    # HTTP error and streaming error branches
+    class _FakeErrResp:
+        status_code = 500
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(llm_service.requests, "post", lambda *_a, **_kw: _FakeErrResp())
+    with pytest.raises(llm_service.LLMProviderError):
+        groq_user.generate([{"role": "user", "content": "hi"}], "llama-3.3-70b-versatile")
+    with pytest.raises(llm_service.LLMProviderError):
+        list(groq_user.stream([{"role": "user", "content": "hi"}], "llama-3.3-70b-versatile"))
+
+
 

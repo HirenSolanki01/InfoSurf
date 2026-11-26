@@ -1,5 +1,6 @@
 """Application configuration validated at startup via pydantic-settings."""
 
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -19,7 +20,21 @@ ALLOWED_LLM_MODELS: dict[str, list[str]] = {
     "ollama": ["llama3.1", "llama3.2", "mistral", "qwen2.5"],
     "gemini": ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-2.5-flash"],
     "openai": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+    "groq": [
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+        "mixtral-8x7b-32768",
+        "gemma2-9b-it",
+    ],
 }
+
+
+def _strip_inline_comment(value: str) -> str:
+    """Strip whitespace and unquoted .env inline comments (e.g. `# ...` or `val # ...`)."""
+    cleaned = value.strip()
+    if not cleaned or cleaned.startswith("#"):
+        return ""
+    return re.split(r"\s+#", cleaned, maxsplit=1)[0].strip()
 
 
 def _parse_csv_list(value: Any) -> list[str]:
@@ -54,7 +69,7 @@ class Settings(BaseSettings):
 
     # CORS & Host Protection
     FRONTEND_ORIGINS: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: ["http://localhost:5173"]
+        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
     ALLOWED_HOSTS: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["localhost", "127.0.0.1", "testserver"]
@@ -89,7 +104,7 @@ class Settings(BaseSettings):
     GITHUB_TOKEN: SecretStr | None = None
 
     # LLM & RAG Options (server-side only)
-    LLM_PROVIDER: Literal["local", "ollama", "gemini", "openai"] = "local"
+    LLM_PROVIDER: Literal["local", "ollama", "gemini", "openai", "groq"] = "local"
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.1"
     OLLAMA_TIMEOUT_SECONDS: int = Field(default=120, ge=5, le=600)
@@ -101,6 +116,8 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-2.0-flash"
     OPENAI_API_KEY: SecretStr | None = None
     OPENAI_MODEL: str = "gpt-4o-mini"
+    GROQ_API_KEY: SecretStr | None = None
+    GROQ_MODEL: str = "llama-3.3-70b-versatile"
     MAX_CONTEXT_CHARS: int = Field(default=12000, ge=1000, le=100000)
     RAG_TOP_K: int = Field(default=5, ge=1, le=20)
     CHAT_HISTORY_TURNS: int = Field(default=6, ge=0, le=20)
@@ -133,10 +150,33 @@ class Settings(BaseSettings):
     @field_validator("QDRANT_URL", mode="before")
     @classmethod
     def normalize_optional_url(cls, value: Any) -> str | None:
-        """Treat blank strings as None for optional URL configuration."""
+        """Treat blank or comment-only .env values as None and validate URL structure."""
         if value is None:
             return None
-        cleaned = str(value).strip()
+        cleaned = _strip_inline_comment(str(value))
+        if not cleaned:
+            return None
+        parsed = urlsplit(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("QDRANT_URL must be a valid http:// or https:// URL.")
+        if parsed.hostname.lower().startswith("xxxx"):
+            raise ValueError("QDRANT_URL must not use an example placeholder hostname.")
+        return cleaned
+
+    @field_validator(
+        "QDRANT_API_KEY",
+        "GITHUB_TOKEN",
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "GROQ_API_KEY",
+        mode="before",
+    )
+    @classmethod
+    def normalize_optional_secrets(cls, value: Any) -> Any:
+        """Treat blank or inline-comment-only optional SecretStr fields as None."""
+        if value is None or isinstance(value, SecretStr):
+            return value
+        cleaned = _strip_inline_comment(str(value))
         return cleaned or None
 
     @model_validator(mode="after")
@@ -177,6 +217,7 @@ class Settings(BaseSettings):
             ("ollama", self.OLLAMA_MODEL),
             ("gemini", self.GEMINI_MODEL),
             ("openai", self.OPENAI_MODEL),
+            ("groq", self.GROQ_MODEL),
         ):
             cleaned = (configured_model or "").strip()
             if cleaned and cleaned not in models[provider_name]:
