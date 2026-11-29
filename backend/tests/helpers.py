@@ -40,8 +40,9 @@ class FakeEmbedder:
         sentences: str | list[str],
         batch_size: int = 32,
         normalize_embeddings: bool = True,
+        **kwargs: Any,
     ) -> Any:
-        _ = (batch_size, normalize_embeddings)
+        _ = (batch_size, normalize_embeddings, kwargs)
         self.encode_calls += 1
         if isinstance(sentences, str):
             return self._embed_one(sentences)

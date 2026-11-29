@@ -511,6 +511,7 @@ def search_workspace(
         query,
         batch_size=_EMBED_BATCH_SIZE,
         normalize_embeddings=True,
+        show_progress_bar=False,
     )
     query_vector = _to_float_vector(raw_query_vector)
     threshold = (

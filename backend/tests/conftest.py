@@ -18,6 +18,8 @@ _TEST_TMP_DIR = Path(tempfile.mkdtemp(prefix="infosurf_test_"))
 os.environ["ENVIRONMENT"] = "development"
 os.environ["SECRET_KEY"] = "test_only_signing_key_with_plenty_of_entropy_9876543210"
 os.environ["DATABASE_URL"] = f"sqlite:///{(_TEST_TMP_DIR / 'test_boot.db').as_posix()}"
+os.environ["QDRANT_URL"] = ""
+os.environ["QDRANT_API_KEY"] = ""
 os.environ["QDRANT_PATH"] = str(_TEST_TMP_DIR / "qdrant")
 os.environ["FRONTEND_ORIGINS"] = "http://localhost:5173"
 os.environ["ALLOWED_HOSTS"] = "localhost,127.0.0.1,testserver"

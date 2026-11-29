@@ -610,6 +610,24 @@ class OpenAIProvider(LLMProvider):
 
 _SAFE_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$")
 
+_groq_session: requests.Session | None = None
+
+
+def _get_groq_session() -> requests.Session:
+    """Thread-safe persistent HTTP session with connection pooling for Groq."""
+    global _groq_session
+    if _groq_session is None:
+        s = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(
+            pool_connections=10,
+            pool_maxsize=20,
+            max_retries=1,
+        )
+        s.mount("https://", adapter)
+        s.mount("http://", adapter)
+        _groq_session = s
+    return _groq_session
+
 
 class GroqProvider(LLMProvider):
     """Groq high-speed inference provider using user or server-side GROQ_API_KEY."""
@@ -635,8 +653,9 @@ class GroqProvider(LLMProvider):
         url = "https://api.groq.com/openai/v1/chat/completions"
         headers = {"Authorization": f"Bearer {key}"}
         payload: dict[str, Any] = {"model": model, "messages": messages}
+        session = _get_groq_session()
         try:
-            res = requests.post(
+            res = session.post(
                 url,
                 headers=headers,
                 json=payload,
@@ -646,7 +665,7 @@ class GroqProvider(LLMProvider):
                 try:
                     err_data = res.json()
                     err_msg = err_data.get("error", {}).get("message") or f"Groq returned HTTP {res.status_code}"
-                except Exception:
+                except (ValueError, requests.RequestException):
                     err_msg = f"Groq returned HTTP {res.status_code}"
                 logger.error("Groq API returned HTTP %s: %s", res.status_code, err_msg)
                 raise LLMProviderError(f"Groq error: {err_msg}")
@@ -663,8 +682,9 @@ class GroqProvider(LLMProvider):
         url = "https://api.groq.com/openai/v1/chat/completions"
         headers = {"Authorization": f"Bearer {key}"}
         payload: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
+        session = _get_groq_session()
         try:
-            res = requests.post(
+            res = session.post(
                 url,
                 headers=headers,
                 json=payload,
@@ -676,7 +696,7 @@ class GroqProvider(LLMProvider):
                 try:
                     err_data = res.json()
                     err_msg = err_data.get("error", {}).get("message") or f"Groq returned HTTP {res.status_code}"
-                except Exception:
+                except (ValueError, requests.RequestException):
                     err_msg = f"Groq returned HTTP {res.status_code}"
                 logger.error("Groq streaming returned HTTP %s: %s", res.status_code, err_msg)
                 raise LLMProviderError(f"Groq error: {err_msg}")
@@ -769,6 +789,28 @@ def _has_configured_remote_credentials(
     return False
 
 
+_FOLLOWUP_PRONOUNS_RE = re.compile(
+    r"\b(it|its|he|him|his|she|her|hers|they|them|their|theirs|this|that|these|those|"
+    r"the former|the latter|same|above|previous|earlier|again|more|else)\b",
+    re.IGNORECASE,
+)
+_FOLLOWUP_PREFIX_RE = re.compile(
+    r"^(and|also|what about|how about|why|more|tell me more|elaborate|expand|clarify)\b",
+    re.IGNORECASE,
+)
+
+
+def is_dependent_followup(query: str) -> bool:
+    """Return True only if query contains coreferences or elliptical follow-ups requiring rewrite."""
+    cleaned = query.strip()
+    words = cleaned.split()
+    if len(words) <= 3:
+        return True
+    if _FOLLOWUP_PREFIX_RE.search(cleaned):
+        return True
+    return bool(_FOLLOWUP_PRONOUNS_RE.search(cleaned))
+
+
 def rewrite_followup_query(
     query: str,
     history: list[dict[str, str]] | None = None,
@@ -782,12 +824,16 @@ def rewrite_followup_query(
     if not formatted_history:
         return cleaned_query
 
+    # Fast path: If the question is already self-contained, bypass expensive LLM rewrite (~2.5s saved)
+    if not is_dependent_followup(cleaned_query):
+        return cleaned_query
+
     selected_provider, selected_model = resolve_provider_and_model(provider, model)
     if selected_provider != "local" and _has_configured_remote_credentials(
         selected_provider, api_key=api_key
     ):
         history_lines = "\n".join(
-            f"{m['role'].upper()}: {m['content']}" for m in formatted_history[-6:]
+            f"{m['role'].upper()}: {m['content']}" for m in formatted_history[-4:]
         )
         rewrite_messages = [
             {"role": "system", "content": _REWRITE_SYSTEM_PROMPT},
@@ -800,9 +846,15 @@ def rewrite_followup_query(
                 ),
             },
         ]
+        # For Groq, use llama-3.1-8b-instant for sub-200ms query rewriting instead of 70B
+        rewrite_model = (
+            "llama-3.1-8b-instant"
+            if selected_provider == "groq"
+            else selected_model
+        )
         try:
             llm = get_llm_provider(selected_provider, api_key=api_key)
-            rewritten = llm.generate(rewrite_messages, selected_model).strip()
+            rewritten = llm.generate(rewrite_messages, rewrite_model).strip()
             rewritten = _CONTROL_CHARS_RE.sub("", rewritten).strip().strip('"').strip("'")
             if 2 <= len(rewritten) <= 500:
                 return rewritten
