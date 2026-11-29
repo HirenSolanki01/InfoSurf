@@ -150,6 +150,16 @@ class Settings(BaseSettings):
                 )
         return SecretStr(raw)
 
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def normalize_sqlite_url(cls, value: Any) -> str:
+        """Resolve relative SQLite paths to BACKEND_DIR so working directory does not change database."""
+        raw = str(value or DEFAULT_DATABASE_URL).strip()
+        if raw.startswith("sqlite:///./") or raw.startswith("sqlite://./"):
+            rel_name = raw.split("./", 1)[1]
+            return f"sqlite:///{BACKEND_DIR / rel_name}"
+        return raw
+
     @field_validator("FRONTEND_ORIGINS", "ALLOWED_HOSTS", "ALLOWED_OLLAMA_HOSTS", mode="before")
     @classmethod
     def parse_string_lists(cls, value: Any) -> list[str]:

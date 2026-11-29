@@ -434,7 +434,7 @@ def safe_get(
                         raw_bytes.decode("utf-8")
                         encoding = "utf-8"
                     except UnicodeDecodeError:
-                        encoding = resp.encoding or getattr(resp, "apparent_encoding", None) or "utf-8"
+                        encoding = resp.encoding or "utf-8"
                 return SafeResponse(
                     status_code=resp.status_code,
                     url=validated_url,
