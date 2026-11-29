@@ -463,7 +463,7 @@ def chat_query(
 
 def _format_sse(event: str, payload: dict[str, Any]) -> str:
     """Format a Server-Sent Events frame."""
-    return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 @router.post("/{workspace_id}/query/stream")
@@ -524,7 +524,7 @@ def chat_query_stream(
 
     return StreamingResponse(
         _event_stream(),
-        media_type="text/event-stream",
+        media_type="text/event-stream; charset=utf-8",
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",

@@ -465,4 +465,62 @@ def test_groq_provider_and_custom_model_resolution(monkeypatch: pytest.MonkeyPat
         list(groq_user.stream([{"role": "user", "content": "hi"}], "llama-3.3-70b-versatile"))
 
 
+def test_mojibake_sanitization_and_fullwidth_citation_normalization() -> None:
+    raw_answer = (
+        "What to learn inâ€¯2026 | Python, C, C++â€¯ã€ 1ã€‘ | "
+        "â€œDSA vs AI â€“ What to Learn inâ€¯2026?â€  【2】 | Deepâ€‘learning"
+    )
+    candidates = [
+        {"index": 1, "name": "source1.pdf", "doc_id": 1},
+        {"index": 2, "name": "source2.pdf", "doc_id": 2},
+    ]
+
+    cleaned, validated = llm_service.validate_citations(raw_answer, candidates)
+
+    # Validates fullwidth brackets and mojibake brackets are converted to [1] and [2]
+    assert "[1]" in cleaned
+    assert "[2]" in cleaned
+    assert "ã€" not in cleaned
+    assert "â€¯" not in cleaned
+    assert "â€œ" not in cleaned
+    assert "â€“" not in cleaned
+    assert "â€‘" not in cleaned
+    assert len(validated) == 2
+    assert validated[0]["index"] == 1
+    assert validated[1]["index"] == 2
+
+    # Edge cases
+    assert llm_service.sanitize_model_output("") == ""
+    assert llm_service.sanitize_model_output("â\x80\x98singleâ\x80\x99") == "'single'"
+    assert llm_service.sanitize_model_output("â\x80\x94em-dash") == "—em-dash"
+    assert llm_service.sanitize_model_output("residual â€ mark") == 'residual " mark'
+    assert llm_service._decode_stream_line(b"hello world\n") == "hello world"
+    assert llm_service._decode_stream_line("plain string\n") == "plain string"
+
+
+def test_safe_http_response_text_encoding_fallback() -> None:
+    from app.services.safe_http import SafeResponse
+    # Tests SafeResponse decoding fallback
+    resp = SafeResponse(
+        status_code=200,
+        url="https://example.com",
+        headers={"content-type": "text/html"},
+        content="Hello, UTF-8 世界".encode("utf-8"),
+        encoding="utf-8",
+    )
+    assert "世界" in resp.text
+
+    # Invalid declared encoding falls back to utf-8
+    resp_invalid_enc = SafeResponse(
+        status_code=200,
+        url="https://example.com",
+        headers={"content-type": "text/html"},
+        content="Hello, UTF-8 世界".encode("utf-8"),
+        encoding="unknown-nonexistent-codec",
+    )
+    assert "世界" in resp_invalid_enc.text
+
+
+
+
 

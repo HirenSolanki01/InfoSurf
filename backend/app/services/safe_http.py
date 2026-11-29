@@ -79,7 +79,10 @@ class SafeResponse:
     def text(self) -> str:
         """Decode content using detected encoding or UTF-8 with replacement."""
         enc = self.encoding or "utf-8"
-        return self.content.decode(enc, errors="replace")
+        try:
+            return self.content.decode(enc, errors="replace")
+        except (LookupError, UnicodeDecodeError):
+            return self.content.decode("utf-8", errors="replace")
 
     def json(self) -> Any:
         """Parse response payload as JSON."""
@@ -424,12 +427,19 @@ def safe_get(
                         )
 
                 resp_headers = dict(resp.headers)
-                encoding = resp.encoding or getattr(resp, "apparent_encoding", None) or "utf-8"
+                raw_bytes = bytes(buf)
+                encoding = resp.encoding
+                if encoding is None or encoding.lower() in ("iso-8859-1", "latin-1"):
+                    try:
+                        raw_bytes.decode("utf-8")
+                        encoding = "utf-8"
+                    except UnicodeDecodeError:
+                        encoding = resp.encoding or getattr(resp, "apparent_encoding", None) or "utf-8"
                 return SafeResponse(
                     status_code=resp.status_code,
                     url=validated_url,
                     headers=resp_headers,
-                    content=bytes(buf),
+                    content=raw_bytes,
                     encoding=encoding,
                 )
             finally:
