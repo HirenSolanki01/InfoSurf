@@ -10,7 +10,7 @@ pydantic-settings==2.15.0
 pyjwt==2.13.0
 pypdf==6.15.0
 python-dotenv==1.1.0
-python-multipart==0.0.32
+python-multipart==0.0.37
 qdrant-client==1.19.0
 requests==2.34.2
 sentence-transformers==5.7.0
