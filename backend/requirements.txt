@@ -16,6 +16,6 @@ requests==2.34.2
 sentence-transformers==5.7.0
 slowapi==0.1.10
 sqlalchemy==2.0.51
-tenacity==9.1.4
+tenacity==9.2.1
 uvicorn[standard]==0.52.1
 youtube-transcript-api==1.2.4
